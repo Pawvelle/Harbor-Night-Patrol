@@ -47,19 +47,19 @@ Material:
     m_Floats:
     - _AngelRingOffset: 0.14
     - _AngelRingPower: 18
-    - _BumpScale: 0.12
+    - _BumpScale: 0.16
     - _CullMode: 2
     - _Cutoff: 0.1
     - _EmissionStrength: 0
     - _HitFlash: 0
     - _Metallic: 0.06
     - _Mode: 2
-    - _OutlineWidth: 0.0005
+    - _OutlineWidth: 0.0004
     - _RimPower: 3.6
-    - _RimStrength: 0.5
-    - _ShadeSoftness: 0.09
+    - _RimStrength: 0.3
+    - _ShadeSoftness: 0.15
     - _ShadeThreshold: 0.05
-    - _Smoothness: 0.42
+    - _Smoothness: 0.38
     - _UseFaceSDF: 0
     - _UseLightMap: 0
     - _UseRampMap: 1
@@ -70,7 +70,7 @@ Material:
     - _HeadForward: {r: 0, g: 0, b: 1, a: 0}
     - _HeadRight: {r: 1, g: 0, b: 0, a: 0}
     - _MidColor: {r: 0.7564, g: 0.7732, b: 0.8236, a: 1}
-    - _OutlineColor: {r: 0.14, g: 0.12, b: 0.22, a: 1}
+    - _OutlineColor: {r: 0.1, g: 0.1, b: 0.16, a: 1}
     - _RimColor: {r: 1, g: 0.91, b: 0.76, a: 1}
     - _SSSColor: {r: 0.95, g: 0.41999996, b: 0.37999994, a: 1}
     - _ShadeColor: {r: 0.42, g: 0.46, b: 0.58, a: 1}

@@ -24,7 +24,7 @@ Material:
     serializedVersion: 3
     m_TexEnvs:
     - _BumpMap:
-        m_Texture: {fileID: 2800000, guid: 2765aa887769944e0b1c6b18915826b8, type: 3}
+        m_Texture: {fileID: 2800000, guid: 3b982222523ee4ebf971e1ea1e80207c, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _FaceSDFTex:
@@ -37,7 +37,7 @@ Material:
         m_Offset: {x: 0, y: 0}
     - _MainTex:
         m_Texture: {fileID: 0}
-        m_Scale: {x: 1, y: 1}
+        m_Scale: {x: 8, y: 8}
         m_Offset: {x: 0, y: 0}
     - _RampTex:
         m_Texture: {fileID: 2800000, guid: 2f6d3e15cbcd64763ae9acfcb8012b81, type: 3}
@@ -47,33 +47,33 @@ Material:
     m_Floats:
     - _AngelRingOffset: 0.14
     - _AngelRingPower: 18
-    - _BumpScale: 0.45
+    - _BumpScale: 0.65
     - _CullMode: 2
     - _Cutoff: 0.1
     - _EmissionStrength: 0
     - _HitFlash: 0
-    - _Metallic: 0.12
+    - _Metallic: 0.14
     - _Mode: 2
-    - _OutlineWidth: 0.0008
+    - _OutlineWidth: 0.00038
     - _RimPower: 3.6
-    - _RimStrength: 0.6
-    - _ShadeSoftness: 0.09
+    - _RimStrength: 0.36
+    - _ShadeSoftness: 0.15
     - _ShadeThreshold: 0.05
-    - _Smoothness: 0.62
+    - _Smoothness: 0.64
     - _UseFaceSDF: 0
     - _UseLightMap: 0
     - _UseRampMap: 1
     - _UseVertexAO: 1
     m_Colors:
-    - _Color: {r: 0.08, g: 0.085, b: 0.105, a: 1}
+    - _Color: {r: 0.12, g: 0.12, b: 0.135, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 0}
     - _HeadForward: {r: 0, g: 0, b: 1, a: 0}
     - _HeadRight: {r: 1, g: 0, b: 0, a: 0}
-    - _MidColor: {r: 0.6892, g: 0.706, b: 0.74799997, a: 1}
-    - _OutlineColor: {r: 0.14, g: 0.12, b: 0.22, a: 1}
+    - _MidColor: {r: 0.6724, g: 0.6892, b: 0.7312, a: 1}
+    - _OutlineColor: {r: 0.1, g: 0.1, b: 0.16, a: 1}
     - _RimColor: {r: 1, g: 0.91, b: 0.76, a: 1}
     - _SSSColor: {r: 0.95, g: 0.41999996, b: 0.37999994, a: 1}
-    - _ShadeColor: {r: 0.26, g: 0.3, b: 0.4, a: 1}
+    - _ShadeColor: {r: 0.22, g: 0.26, b: 0.36, a: 1}
     - _SpecularColor: {r: 1, g: 0.96, b: 0.88, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

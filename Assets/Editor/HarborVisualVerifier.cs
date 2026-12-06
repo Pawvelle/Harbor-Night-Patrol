@@ -9,7 +9,8 @@ public static class HarborVisualVerifier
 {
     const string ScenePath = "Assets/Scenes/Main.unity";
     const string PortraitPath = "Assets/Env/Harbor/Operation/Vesper Portrait.png";
-    const string VerifyDir = "/Users/joey/.gemini/antigravity/brain/fde87b71-4334-4b51-9ad4-8c3538482297/scratch/verify/";
+    static string VerifyDir => Environment.GetEnvironmentVariable("HARBOR_VERIFY_DIR")
+        ?? "/Users/joey/.gemini/antigravity/brain/10d7268b-8cd4-49f2-adbb-6ac162157f0a/scratch/verify/";
 
     public static void RenderVesperPortrait()
     {
@@ -124,6 +125,20 @@ public static class HarborVisualVerifier
         RenderShot(cam, grade, p + fwd * 1.45f + right * 0.42f + Vector3.up * 1.48f,
             p + Vector3.up * 1.42f + fwd * 0.05f, 38f, "01_hero_closeup.png");
 
+        // 1b-1d. Clean unobstructed portrait-match closeups (temporarily hide rifle)
+        var rifleTr = player.transform.Find("HBR-30X Nocturne");
+        bool rifleWasActive = rifleTr != null && rifleTr.gameObject.activeSelf;
+        if (rifleTr != null) rifleTr.gameObject.SetActive(false);
+        var headBone = rig.GetBoneTransform(HumanBodyBones.Head);
+        Vector3 headCenter = headBone != null ? headBone.position + Vector3.up * 0.055f : p + Vector3.up * 1.54f;
+        RenderShot(cam, grade, headCenter + fwd * 0.66f + right * 0.16f + Vector3.up * 0.02f,
+            headCenter - Vector3.up * 0.02f, 28f, "01b_hero_face_portrait_match.png");
+        RenderShot(cam, grade, headCenter + fwd * 0.66f + Vector3.up * 0.01f,
+            headCenter - Vector3.up * 0.01f, 28f, "01c_hero_face_front_clean.png");
+        RenderShot(cam, grade, headCenter + fwd * 0.42f - right * 0.52f + Vector3.up * 0.02f,
+            headCenter - Vector3.up * 0.01f, 28f, "01d_hero_face_profile.png");
+        if (rifleTr != null) rifleTr.gameObject.SetActive(rifleWasActive);
+
         // 2. Hero fullbody front
         RenderShot(cam, grade, p + fwd * 2.85f + right * 0.55f + Vector3.up * 1.05f,
             p + Vector3.up * 0.90f, 45f, "02_hero_fullbody_front.png");
@@ -132,6 +147,12 @@ public static class HarborVisualVerifier
         RenderShot(cam, grade, p - fwd * 2.65f - right * 0.48f + Vector3.up * 1.08f,
             p + Vector3.up * 0.88f, 45f, "03_hero_fullbody_back.png");
 
+        // 3b. Hero 3/4 side detail & legs/sneakers closeup
+        RenderShot(cam, grade, p + fwd * 1.65f - right * 1.75f + Vector3.up * 1.10f,
+            p + Vector3.up * 0.98f, 42f, "02b_hero_side_three_quarter.png");
+        RenderShot(cam, grade, p + fwd * 1.15f + right * 0.72f + Vector3.up * 0.44f,
+            p + Vector3.up * 0.36f, 36f, "02c_hero_legs_sneakers.png");
+
         // 4. Pose: ADS Aiming
         for (int i = 0; i < 12; i++)
             StepPose(fighter, rig, Vector3.zero, baseAim, false, false, 0.03f, true, true, 0f, false);
@@ -139,12 +160,16 @@ public static class HarborVisualVerifier
         RenderShot(cam, grade, p + fwd * 1.65f + right * 1.35f + Vector3.up * 1.28f,
             p + Vector3.up * 1.15f + fwd * 0.15f, 42f, "04_pose_ads.png");
 
-        // 5. Pose: Tactical Sprint (Low-ready)
+        // 5. Pose: Tactical Sprint (Low-ready) + closeups checking collar/hood/shoulder hair clearance
         for (int i = 0; i < 18; i++)
             StepPose(fighter, rig, fwd * 6.8f, baseAim, false, true, 0.03f, false, true, 0f, false);
         LogPosture("Sprint", player.transform, rig);
         RenderShot(cam, grade, p + fwd * 1.85f - right * 1.85f + Vector3.up * 1.15f,
             p + Vector3.up * 0.95f, 45f, "05_pose_sprint.png");
+        RenderShot(cam, grade, p + fwd * 0.55f - right * 1.15f + Vector3.up * 1.40f,
+            p + Vector3.up * 1.32f, 36f, "05b_pose_sprint_hair_close.png");
+        RenderShot(cam, grade, p - fwd * 1.25f + right * 0.65f + Vector3.up * 1.42f,
+            p + Vector3.up * 1.28f, 38f, "05c_pose_sprint_back_hair.png");
 
         // 6. Pose: Run and Gun (running forward while firing)
         for (int i = 0; i < 16; i++)

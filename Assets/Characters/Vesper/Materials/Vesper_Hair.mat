@@ -45,19 +45,19 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _AngelRingOffset: 0.14
-    - _AngelRingPower: 18
-    - _BumpScale: 0.3
+    - _AngelRingOffset: 0.1
+    - _AngelRingPower: 24
+    - _BumpScale: 0.42
     - _CullMode: 0
     - _Cutoff: 0.28
     - _EmissionStrength: 0
     - _HitFlash: 0
     - _Metallic: 0.02
     - _Mode: 1
-    - _OutlineWidth: 0.00012
+    - _OutlineWidth: 0.00018
     - _RimPower: 3.2
-    - _RimStrength: 0.42
-    - _ShadeSoftness: 0.09
+    - _RimStrength: 0.3
+    - _ShadeSoftness: 0.15
     - _ShadeThreshold: 0.05
     - _Smoothness: 0.76
     - _UseFaceSDF: 0
@@ -69,11 +69,11 @@ Material:
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 0}
     - _HeadForward: {r: 0, g: 0, b: 1, a: 0}
     - _HeadRight: {r: 1, g: 0, b: 0, a: 0}
-    - _MidColor: {r: 0.664, g: 0.685, b: 0.7732, a: 1}
-    - _OutlineColor: {r: 0.08, g: 0.1, b: 0.18, a: 1}
+    - _MidColor: {r: 0.63879997, g: 0.65139997, b: 0.6976, a: 1}
+    - _OutlineColor: {r: 0.06, g: 0.08, b: 0.15, a: 1}
     - _RimColor: {r: 1, g: 0.91, b: 0.76, a: 1}
     - _SSSColor: {r: 0.95, g: 0.41999996, b: 0.37999994, a: 1}
-    - _ShadeColor: {r: 0.2, g: 0.25, b: 0.46, a: 1}
-    - _SpecularColor: {r: 0.84, g: 0.94, b: 1, a: 1}
+    - _ShadeColor: {r: 0.14, g: 0.17, b: 0.28, a: 1}
+    - _SpecularColor: {r: 0.76, g: 0.88, b: 1, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

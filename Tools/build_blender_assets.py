@@ -3,6 +3,7 @@
 
 import math
 import os
+import sys
 import bpy
 import bmesh
 from mathutils import Vector, Euler, Matrix
@@ -425,37 +426,69 @@ def transfer_weights_and_bind(obj, skin_obj, armature_obj, smooth_weights=0, enf
     arm_mod.object = armature_obj
 
 
-def bake_character_ao(obj):
-    """Bake short-range crease AO into COLOR_0 so pockets, skirt pleats, hair clumps, and collars pop cleanly."""
+def bake_character_ao(obj, occluders=None):
+    """Bake 32-ray cross-object crease AO (R) and mesh mean curvature (G) into COLOR_0 for ZZZ 3D sculptural depth."""
     from mathutils.bvhtree import BVHTree
     mesh = obj.data
-    verts = [v.co.copy() for v in mesh.vertices]
-    polys = [tuple(p.vertices) for p in mesh.polygons]
-    if not verts or not polys:
+    if not mesh.vertices or not mesh.polygons:
         return
-    bvh = BVHTree.FromPolygons(verts, polys, all_triangles=False)
-    reach = 0.065
+
+    all_verts = []
+    all_polys = []
+    sources = [obj] + [o for o in (occluders or []) if o is not None and o != obj and o.type == "MESH"]
+    for src in sources:
+        m = src.data
+        if not m.vertices or not m.polygons:
+            continue
+        mw = src.matrix_world
+        base_idx = len(all_verts)
+        for v in m.vertices:
+            all_verts.append(mw @ v.co)
+        for p in m.polygons:
+            all_polys.append(tuple(base_idx + vi for vi in p.vertices))
+
+    bvh = BVHTree.FromPolygons(all_verts, all_polys, all_triangles=False)
+    reach = 0.095
+    n_rays = 32
     if "Baked AO" in mesh.color_attributes:
         mesh.color_attributes.remove(mesh.color_attributes["Baked AO"])
     layer = mesh.color_attributes.new(name="Baked AO", type="FLOAT_COLOR", domain="POINT")
     mesh.color_attributes.active_color = layer
-    for v, item in zip(mesh.vertices, layer.data):
-        n = v.normal.normalized()
+
+    nbrs = [[] for _ in range(len(mesh.vertices))]
+    for edge in mesh.edges:
+        a, b = edge.vertices[0], edge.vertices[1]
+        nbrs[a].append(b)
+        nbrs[b].append(a)
+
+    mw_obj = obj.matrix_world
+    nmat = mw_obj.to_3x3()
+    for idx, (v, item) in enumerate(zip(mesh.vertices, layer.data)):
+        co = mw_obj @ v.co
+        n = (nmat @ v.normal).normalized()
         if n.length_squared == 0:
-            item.color = (1, 1, 1, 1)
+            item.color = (1.0, 0.5, 1.0, 1.0)
             continue
         t = n.cross(Vector((0, 0, 1) if abs(n.z) < 0.94 else (0, 1, 0))).normalized()
         b = n.cross(t)
         occ = 0.0
-        for s in range(10):
-            r = math.sqrt((s + 0.5) / 10.0)
+        for s in range(n_rays):
+            r = math.sqrt((s + 0.5) / n_rays)
             a = s * 2.39996323
             ray = t * (r * math.cos(a)) + b * (r * math.sin(a)) + n * math.sqrt(max(0.0, 1.0 - r * r))
-            _, _, _, d = bvh.ray_cast(v.co + n * 0.002, ray, reach)
+            _, _, _, d = bvh.ray_cast(co + n * 0.0022, ray, reach)
             if d is not None and d > 0.0005:
                 occ += 1.0 - d / reach
-        ao = 1.0 - 0.42 * min(1.0, occ / 6.5)
-        item.color = (ao, ao, ao, 1.0)
+        ao = max(0.24, 1.0 - 0.70 * min(1.0, occ / 14.0))
+
+        curv = 0.5
+        nb = nbrs[idx]
+        if nb and v.normal.length_squared > 0:
+            lap = sum((mesh.vertices[j].co for j in nb), Vector((0.0, 0.0, 0.0))) / len(nb) - v.co
+            concavity = lap.dot(v.normal.normalized())
+            curv = max(0.0, min(1.0, 0.5 - concavity * 42.0))
+
+        item.color = (ao, curv, 1.0, 1.0)
 
 
 def _catmull_rom(points, steps=4):
@@ -555,12 +588,12 @@ def loft_hair_strand(name, ctrl_pts, w_root, w_tip, thick, mat, steps=4, curl_x=
     return obj
 
 
-def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim, mat_leather, mat_crimson, mat_cyan):
-    """Build ZZZ-grade hair from artist-sculpted Shino Hair001 + Body HairBack with HoYoverse Normal Transfer & UpperChest drape."""
+def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_hair_inner, mat_trim, mat_leather, mat_crimson, mat_cyan):
+    """Build ZZZ-grade mature hair with tapered M-bangs, pale icy-periwinkle inner layer, sweeping ahoge & industrial headset."""
     head_bone = "J_Bip_C_Head"
     upper_chest_name = "J_Bip_C_UpperChest" if "J_Bip_C_UpperChest" in armature.data.bones else "J_Bip_C_Chest"
 
-    # 1) Clone Hair001 (artist-sculpted 16k-poly layered hair cards/bangs) and strip old HAIR_02 blue X-clip
+    # 1) Clone Hair001 at full sculpted resolution (no decimation!) and strip old HAIR_02 blue X-clip
     src_hair = bpy.data.objects["Hair001"]
     hair_obj = src_hair.copy()
     hair_obj.data = src_hair.data.copy()
@@ -577,7 +610,6 @@ def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim,
     bpy.ops.object.mode_set(mode="EDIT")
     bm = bmesh.from_edit_mesh(hair_obj.data)
     bm.faces.ensure_lookup_table()
-    # Keep Slot 0 (F00_000_Hair_00_HAIR_01) and remove Slot 1 (old HAIR_02 blue clip)
     clip_faces = [
         f for f in bm.faces
         if f.material_index != 0 or (
@@ -598,12 +630,16 @@ def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim,
     if hair_obj.data.uv_layers:
         hair_obj.data.uv_layers[0].name = "UVMap"
 
-    dec_h = hair_obj.modifiers.new("HairDecimate", "DECIMATE")
-    dec_h.decimate_type = "COLLAPSE"
-    dec_h.ratio = 0.62
-    apply_all_modifiers(hair_obj)
+    # Soft natural layered bangs: gentle fine tip feathering only at the lowest fringe tips (no chunky wall)
+    for v in hair_obj.data.vertices:
+        co = v.co
+        if co.y > 0.058 and 1.448 <= co.z <= 1.515 and abs(co.x) < 0.092:
+            tip_w = max(0.0, min(1.0, (1.512 - co.z) / 0.048)) ** 1.25
+            feather = 0.005 * math.sin(co.x * 72.0 + 0.35) + 0.003 * math.exp(-((co.x - 0.003) / 0.020) ** 2)
+            co.z += feather * tip_w
+            co.y += 0.0012 * tip_w
 
-    # 2) Extract Body's sculpted HairBack scalp shell (+2.2mm outward push so zero scalp clipping)
+    # 2) Extract Body's sculpted HairBack scalp shell (+2.4mm outward push so zero scalp clipping)
     src_body = bpy.data.objects["Body"]
     scalp_obj = src_body.copy()
     scalp_obj.data = src_body.data.copy()
@@ -637,13 +673,71 @@ def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim,
     for v in scalp_obj.data.vertices:
         out_dir = v.co - skull_pivot
         if out_dir.length_squared > 1e-6:
-            v.co += out_dir.normalized() * 0.0022
+            v.co += out_dir.normalized() * 0.0024
     scalp_obj.data.materials.clear()
     scalp_obj.data.materials.append(mat_hair)
     if scalp_obj.data.uv_layers:
         scalp_obj.data.uv_layers[0].name = "UVMap"
 
-    hair_mesh = join_objects([hair_obj, scalp_obj], "Vesper_HairStrands", run_auto_uv=False)
+    # 2b) Two-tone hair framing: dark midnight-indigo front cheek locks + pale icy-periwinkle inner under-dye
+    extra_locks = []
+    for side in (-1, 1):
+        # Shorter, delicate, softly inward-curving anime side-lock hugging the cheek curve (no stiff black chopsticks!)
+        extra_locks.append(loft_hair_strand(
+            f"CheekLockInner_{side}",
+            [
+                (side * 0.068, 0.086, 1.560),
+                (side * 0.078, 0.084, 1.498),
+                (side * 0.068, 0.074, 1.442),
+                (side * 0.052, 0.068, 1.392),
+            ],
+            0.011, 0.0015, 0.0040, mat_hair, steps=4
+        ))
+        # Shorter, sculpted delicate temple wisp curving cleanly above the stand collar / shoulder epaulette
+        extra_locks.append(loft_hair_strand(
+            f"TempleWispOuter_{side}",
+            [
+                (side * 0.090, 0.060, 1.552),
+                (side * 0.104, 0.058, 1.472),
+                (side * 0.102, 0.052, 1.410),
+                (side * 0.092, 0.044, 1.372),
+            ],
+            0.010, 0.002, 0.0040, mat_hair, steps=4
+        ))
+        # Two-tone icy-periwinkle inner under-dye drape locks routed behind ear & clear of collar/hood
+        extra_locks.append(loft_hair_strand(
+            f"InnerUnderDyeLockA_{side}",
+            [
+                (side * 0.080, -0.008, 1.515),
+                (side * 0.096, -0.055, 1.425),
+                (side * 0.104, -0.118, 1.320),
+                (side * 0.092, -0.148, 1.215),
+            ],
+            0.019, 0.004, 0.0062, mat_hair_inner, steps=4
+        ))
+        extra_locks.append(loft_hair_strand(
+            f"InnerUnderDyeLockB_{side}",
+            [
+                (side * 0.068, -0.036, 1.500),
+                (side * 0.084, -0.088, 1.410),
+                (side * 0.092, -0.142, 1.300),
+                (side * 0.078, -0.168, 1.195),
+            ],
+            0.021, 0.005, 0.0068, mat_hair_inner, steps=4
+        ))
+    # Sweeping crescent crown ahoge matching Vesper_Avatar_Closeup.png
+    extra_locks.append(loft_hair_strand(
+        "CrownAhoge",
+        [
+            (0.000, 0.010, 1.630),
+            (0.022, 0.004, 1.682),
+            (0.055, -0.010, 1.692),
+            (0.072, -0.022, 1.662),
+        ],
+        0.0120, 0.0020, 0.0055, mat_hair, steps=5
+    ))
+
+    hair_mesh = join_objects([hair_obj, scalp_obj] + extra_locks, "Vesper_HairStrands", run_auto_uv=False)
     set_smooth(hair_mesh)
 
     # Normal Transfer from smooth skull ellipsoid (aplaybox / HoYoverse zero-seam anime hair normals)
@@ -660,7 +754,7 @@ def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim,
     nt.data_types_loops = {"CUSTOM_NORMAL"}
     nt.loop_mapping = "POLYINTERP_NEAREST"
     if hasattr(nt, "mix_factor"):
-        nt.mix_factor = 0.65
+        nt.mix_factor = 0.72
     bpy.context.view_layer.objects.active = hair_mesh
     bpy.ops.object.modifier_apply(modifier=nt.name)
     bpy.data.objects.remove(guide, do_unlink=True)
@@ -680,45 +774,61 @@ def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim,
             if chest_w > 0.001:
                 vg_chest.add([v.index], chest_w, "ADD")
 
-    # 3) Hard-Surface ZZZ Agent Over-Ear Comm Headset & Metallic Cyber Hairpins (100% rigid to Head)
+    # 3) Industrial-Design ZZZ Tactical Over-Ear Comm Headset & Slim Cyber Hairpins (100% rigid to Head)
     acc_parts = []
-    hb_pts = []
-    for k in range(15):
-        a = -0.92 + (k / 14.0) * 1.84  # -53 deg .. +53 deg around top
-        hb_pts.append((math.sin(a) * 0.123, -0.008, 1.504 + math.cos(a) * 0.136))
-    acc_parts.append(loft_hair_strand("HeadsetBand", hb_pts, 0.010, 0.010, 0.0045, mat_leather, steps=2))
-    # Dual over-ear beveled earcups + brushed chrome housing + glowing cyan ring + slim mic boom
+    hb_inner = []
+    hb_outer = []
+    for k in range(19):
+        a = -0.96 + (k / 18.0) * 1.92
+        hb_inner.append((math.sin(a) * 0.122, -0.008, 1.504 + math.cos(a) * 0.135))
+        hb_outer.append((math.sin(a) * 0.127, -0.008, 1.507 + math.cos(a) * 0.141))
+    acc_parts.append(loft_hair_strand("HeadsetCushionBand", hb_inner, 0.011, 0.011, 0.0042, mat_leather, steps=2))
+    acc_parts.append(loft_hair_strand("HeadsetTitaniumBand", hb_outer, 0.007, 0.007, 0.0028, mat_trim, steps=2))
+
     for side in (-1, 1):
         cx = side * 0.118
-        acc_parts.append(add_cyl(f"EarCupPad_{side}", (cx, -0.008, 1.484), 0.036, 0.018, mat_leather,
-                                 rot=(0, math.radians(90), 0), verts=24, bevel=0.005))
-        acc_parts.append(add_cyl(f"EarCupShell_{side}", (cx + side * 0.012, -0.008, 1.484), 0.031, 0.014, mat_trim,
-                                 rot=(0, math.radians(90), 0), verts=24, bevel=0.004))
-        acc_parts.append(add_cyl(f"EarCupLED_{side}", (cx + side * 0.018, -0.008, 1.484), 0.017, 0.005, mat_cyan,
+        # Soft memory-foam earpad + matte dark inner acoustic ring + brushed titanium housing + crimson accent tab + glowing cyan ring
+        acc_parts.append(add_cyl(f"EarCupPad_{side}", (cx, -0.008, 1.484), 0.036, 0.015, mat_leather,
+                                 rot=(0, math.radians(90), 0), verts=28, bevel=0.005))
+        acc_parts.append(add_cyl(f"EarCupBezel_{side}", (cx + side * 0.009, -0.008, 1.484), 0.033, 0.010, mat_leather,
+                                 rot=(0, math.radians(90), 0), verts=28, bevel=0.003))
+        acc_parts.append(add_cyl(f"EarCupShell_{side}", (cx + side * 0.015, -0.008, 1.484), 0.029, 0.012, mat_trim,
+                                 rot=(0, math.radians(90), 0), verts=28, bevel=0.004))
+        acc_parts.append(add_cyl(f"EarCupLED_{side}", (cx + side * 0.021, -0.008, 1.484), 0.018, 0.004, mat_cyan,
+                                 rot=(0, math.radians(90), 0), verts=24, bevel=0.001))
+        acc_parts.append(add_cyl(f"EarCupCap_{side}", (cx + side * 0.0225, -0.008, 1.484), 0.012, 0.004, mat_leather,
                                  rot=(0, math.radians(90), 0), verts=20, bevel=0.001))
-        pivot = (cx + side * .016, -.006, 1.515)
-        acc_parts.append(add_box(f"HeadsetYoke_{side}", (cx + side * .011, -.006, 1.521),
-                                 (.010, .022, .033), mat_leather,
-                                 rot=(math.radians(-12), 0, 0), bevel=.0022))
-        acc_parts.append(add_cyl(f"HeadsetPivot_{side}", pivot, .008, .008, mat_trim,
-                                 rot=(0, math.radians(90), 0), verts=16, bevel=.001))
-    # Slim comms mic boom on left earcup pointing toward cheek
-    acc_parts.append(add_box("MicBoomArm", (-0.120, 0.044, 1.454), (0.006, 0.088, 0.007), mat_trim,
-                             rot=(math.radians(16), 0, math.radians(-14)), bevel=0.002))
-    acc_parts.append(add_box("MicCapsule", (-0.098, 0.084, 1.442), (0.010, 0.016, 0.010), mat_leather, bevel=0.003))
-    # Twin diagonal cyber hairpins on front temple lock
-    for idx, dz in enumerate((0.0, -0.014)):
-        acc_parts.append(add_box(f"CyberHairpin_{idx}", (0.078, 0.098, 1.545 + dz), (0.028, 0.005, 0.006), mat_trim,
-                                 rot=(0, math.radians(-22), math.radians(-28)), bevel=0.0015))
-    acc_parts.append(add_box("CyberPinCrimson", (0.086, 0.094, 1.538), (0.010, 0.006, 0.006), mat_crimson,
-                             rot=(0, math.radians(-22), math.radians(-28)), bevel=0.001))
+        acc_parts.append(add_box(f"EarCupTab_{side}", (cx + side * 0.016, -0.032, 1.484), (0.008, 0.012, 0.016), mat_crimson, bevel=0.0015))
+        pivot = (cx + side * 0.018, -0.006, 1.518)
+        acc_parts.append(add_box(f"HeadsetYoke_{side}", (cx + side * 0.013, -0.006, 1.522),
+                                 (0.008, 0.016, 0.036), mat_trim,
+                                 rot=(math.radians(-10), 0, 0), bevel=0.002))
+        acc_parts.append(add_cyl(f"HeadsetPivot_{side}", pivot, 0.0065, 0.009, mat_leather,
+                                 rot=(0, math.radians(90), 0), verts=16, bevel=0.001))
+
+    # Slim curved ergonomic comms boom mic on left earcup pointing gracefully toward cheek
+    mic_pts = [
+        (-0.130, -0.004, 1.472),
+        (-0.128, 0.032, 1.454),
+        (-0.114, 0.068, 1.442),
+        (-0.095, 0.092, 1.438),
+    ]
+    acc_parts.append(loft_hair_strand("MicBoomCurved", mic_pts, 0.0034, 0.0022, 0.0032, mat_trim, steps=3))
+    acc_parts.append(add_cyl("MicFoamTip", (-0.092, 0.096, 1.437), 0.0055, 0.014, mat_leather,
+                             rot=(math.radians(82), 0, math.radians(-38)), verts=14, bevel=0.002))
+
+    # Slim chamfered brushed-titanium + vermilion cyber hairpins hugging right temple hair surface
+    for idx, dz in enumerate((0.0, -0.012)):
+        acc_parts.append(add_box(f"CyberHairpin_{idx}", (0.079, 0.085, 1.546 + dz), (0.025, 0.0038, 0.0042), mat_trim,
+                                 rot=(0, math.radians(-26), math.radians(-30)), bevel=0.0012))
+    acc_parts.append(add_box("CyberPinCrimson", (0.086, 0.081, 1.540), (0.009, 0.0044, 0.0046), mat_crimson,
+                             rot=(0, math.radians(-26), math.radians(-30)), bevel=0.001))
 
     acc_mesh = join_objects(acc_parts, "Vesper_HeadsetClips", run_auto_uv=True)
     vg_acc = acc_mesh.vertex_groups.new(name=head_bone)
     for v in acc_mesh.data.vertices:
         vg_acc.add([v.index], 1.0, "REPLACE")
 
-    # Join sculpted hair + accessories into single Vesper_ZZZ_Hair skinned mesh cleanly!
     final_hair = join_objects([hair_mesh, acc_mesh], "Vesper_ZZZ_Hair", run_auto_uv=False)
     bpy.context.view_layer.objects.active = final_hair
     bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
@@ -728,8 +838,150 @@ def build_zzz_hair_and_headset(armature, face_obj, skin_obj, mat_hair, mat_trim,
     final_hair.parent = armature
     arm_mod = final_hair.modifiers.new("Armature", "ARMATURE")
     arm_mod.object = armature
-    bake_character_ao(final_hair)
     return final_hair
+
+
+def enforce_hair_clothing_clearance(hair_obj, armature, occluders):
+    """Push lower/back hair strands outside coat, hood, collar & body, and assign sprint-proof torso skinning."""
+    from mathutils.bvhtree import BVHTree
+
+    mesh = hair_obj.data
+    all_verts = []
+    all_polys = []
+    for src in occluders:
+        if src is None or src.type != "MESH" or not src.data.vertices:
+            continue
+        mw = src.matrix_world
+        base_idx = len(all_verts)
+        for v in src.data.vertices:
+            all_verts.append(mw @ v.co)
+        for p in src.data.polygons:
+            all_polys.append(tuple(base_idx + vi for vi in p.vertices))
+    if not all_polys:
+        return
+    bvh = BVHTree.FromPolygons(all_verts, all_polys, all_triangles=False)
+
+    strand_verts = set()
+    mats = mesh.materials
+    for p in mesh.polygons:
+        if p.material_index < len(mats) and mats[p.material_index] is not None:
+            mname = mats[p.material_index].name
+            if "Mat_VesperHair" in mname:
+                for vi in p.vertices:
+                    strand_verts.add(vi)
+
+    nbrs = [[] for _ in range(len(mesh.vertices))]
+    for e in mesh.edges:
+        a, b = e.vertices[0], e.vertices[1]
+        if a in strand_verts and b in strand_verts:
+            nbrs[a].append(b)
+            nbrs[b].append(a)
+
+    disp = [Vector((0.0, 0.0, 0.0)) for _ in range(len(mesh.vertices))]
+    back_floor = {}
+    mw_h = hair_obj.matrix_world
+    mw_h_inv = mw_h.inverted()
+
+    for vi in strand_verts:
+        co = mw_h @ mesh.vertices[vi].co
+        if co.z >= 1.445:
+            continue
+        wz = min(1.0, max(0.0, (1.445 - co.z) / 0.085))
+        if co.y < 0.038:
+            min_hit_y = None
+            for dx, dz in ((-0.014, 0.0), (0.0, 0.0), (0.014, 0.0), (0.0, 0.016)):
+                p_hit, _, _, _ = bvh.ray_cast(Vector((co.x + dx, -0.55, co.z + dz)), Vector((0.0, 1.0, 0.0)), 0.72)
+                if p_hit is not None:
+                    if min_hit_y is None or p_hit.y < min_hit_y:
+                        min_hit_y = p_hit.y
+            if min_hit_y is not None:
+                min_allowed_y = min_hit_y - 0.020 * wz
+                back_floor[vi] = min_allowed_y
+                if co.y > min_allowed_y:
+                    disp[vi] = Vector((0.0, min_allowed_y - co.y, 0.0))
+        elif co.z < 1.41 and abs(co.x) > 0.055:
+            r_xy = Vector((co.x, co.y, 0.0))
+            r_vert = r_xy.length
+            if r_vert > 1e-4:
+                r_dir = r_xy / r_vert
+                p_hit, _, _, _ = bvh.ray_cast(co + r_dir * 0.25, -r_dir, 0.32)
+                if p_hit is not None:
+                    r_hit = math.hypot(p_hit.x, p_hit.y)
+                    min_r = r_hit + 0.014 * wz
+                    if r_vert < min_r:
+                        disp[vi] = r_dir * (min_r - r_vert)
+
+    # Smooth displacements cleanly along hair topology without drifting bangs
+    for _ in range(2):
+        nxt = list(disp)
+        for vi in strand_verts:
+            co = mw_h @ mesh.vertices[vi].co
+            if co.z >= 1.455 or not nbrs[vi]:
+                continue
+            if co.y >= 0.038 and not (co.z < 1.41 and abs(co.x) > 0.055):
+                continue
+            avg = sum((disp[j] for j in nbrs[vi]), Vector((0.0, 0.0, 0.0))) / len(nbrs[vi])
+            nxt[vi] = disp[vi] * 0.55 + avg * 0.45
+        disp = nxt
+
+    pushed = 0
+    for vi in strand_verts:
+        if disp[vi].length_squared > 1e-10:
+            pushed += 1
+        co = mw_h @ mesh.vertices[vi].co + disp[vi]
+        if vi in back_floor and co.y > back_floor[vi]:
+            co.y = back_floor[vi]
+        mesh.vertices[vi].co = mw_h_inv @ co
+
+    min_clear = 999.0
+    for vi, floor_y in back_floor.items():
+        co = mw_h @ mesh.vertices[vi].co
+        min_clear = min(min_clear, floor_y + 0.020 * min(1.0, max(0.0, (1.445 - co.z) / 0.085)) - co.y)
+
+    set_smooth(hair_obj)
+
+    # Recompute sprint-proof vertex weights (Head for upper crown/bangs/headset, UpperChest/Neck/Chest for drape)
+    bone_names = set(b.name for b in armature.data.bones)
+    head_bone = "J_Bip_C_Head"
+    neck_bone = "J_Bip_C_Neck" if "J_Bip_C_Neck" in bone_names else None
+    upper_chest = "J_Bip_C_UpperChest" if "J_Bip_C_UpperChest" in bone_names else "J_Bip_C_Chest"
+    chest_bone = "J_Bip_C_Chest" if "J_Bip_C_Chest" in bone_names else upper_chest
+
+    hair_obj.vertex_groups.clear()
+    vg_head = hair_obj.vertex_groups.new(name=head_bone)
+    vg_neck = hair_obj.vertex_groups.new(name=neck_bone) if neck_bone else None
+    vg_uch = hair_obj.vertex_groups.new(name=upper_chest)
+    vg_ch = hair_obj.vertex_groups.new(name=chest_bone) if chest_bone != upper_chest else vg_uch
+
+    for vi, v in enumerate(mesh.vertices):
+        co = mw_h @ v.co
+        if (vi not in strand_verts) or co.z >= 1.445 or (co.y > 0.042 and co.z >= 1.365):
+            vg_head.add([vi], 1.0, "REPLACE")
+            continue
+        t = min(1.0, max(0.0, (1.445 - co.z) / 0.100))
+        t = t * t * (3.0 - 2.0 * t)
+        w_head = 1.0 - t
+        w_neck = (0.30 * math.sin(t * math.pi)) if vg_neck is not None else 0.0
+        w_torso = max(0.0, t - w_neck * 0.5)
+        chest_frac = min(0.35, max(0.0, (1.30 - co.z) / 0.22)) if vg_ch != vg_uch else 0.0
+        w_ch = w_torso * chest_frac
+        w_uch = w_torso * (1.0 - chest_frac)
+        total = max(1e-6, w_head + w_neck + w_uch + w_ch)
+        if w_head > 1e-4:
+            vg_head.add([vi], w_head / total, "REPLACE")
+        if vg_neck is not None and w_neck > 1e-4:
+            vg_neck.add([vi], w_neck / total, "ADD")
+        if w_uch > 1e-4:
+            vg_uch.add([vi], w_uch / total, "ADD")
+        if vg_ch != vg_uch and w_ch > 1e-4:
+            vg_ch.add([vi], w_ch / total, "ADD")
+
+    bpy.context.view_layer.objects.active = hair_obj
+    bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+    bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)
+    bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    print(f"Hair clearance enforced: pushed={pushed} verts, min_back_clearance={min_clear:.4f}m")
 
 
 def _sample_limb_ring(surface, skin_verts, side_sign, z, offset=0.004, n_seg=32):
@@ -813,160 +1065,252 @@ def build_vesper_outfit():
     from mathutils.bvhtree import BVHTree
     surface = BVHTree.FromPolygons(skin_verts, [tuple(f.vertices) for f in skin.data.polygons])
 
-    # Materials mapped directly in HarborStage.ApplyVesperAnimeHeroSurfaces
+    # ZZZ 60/30/10 High-Contrast Techwear Materials mapped in HarborStage.ApplyVesperAnimeHeroSurfaces
     mat_hair = make_mat("Mat_VesperHair", (0.94, 0.96, 1.00, 1.0), metallic=0.02, roughness=0.35)
-    mat_bodysuit = make_mat("Mat_Bodysuit", (0.075, 0.095, 0.165, 1.0), metallic=0.05, roughness=0.48)
-    mat_coat = make_mat("Mat_CoatOuter", (0.145, 0.205, 0.275, 1.0), metallic=0.08, roughness=0.44)
-    mat_canvas = make_mat("Mat_FieldCanvas", (0.76, 0.72, 0.60, 1.0), metallic=0.02, roughness=0.68)
-    mat_trim = make_mat("Mat_CoatTrim", (0.82, 0.86, 0.92, 1.0), metallic=0.85, roughness=0.22)
-    mat_leather = make_mat("Mat_Leather", (0.045, 0.048, 0.062, 1.0), metallic=0.12, roughness=0.34)
-    mat_crimson = make_mat("Mat_CrimsonAccent", (0.78, 0.12, 0.19, 1.0), metallic=0.12, roughness=0.38)
-    mat_sole = make_mat("Mat_SoleWhite", (0.84, 0.82, 0.78, 1.0), metallic=0.02, roughness=0.52)
+    mat_hair_inner = make_mat("Mat_VesperHairInner", (0.68, 0.76, 0.96, 1.0), metallic=0.02, roughness=0.35)
+    mat_bodysuit = make_mat("Mat_Bodysuit", (0.085, 0.098, 0.135, 1.0), metallic=0.05, roughness=0.44)
+    mat_coat = make_mat("Mat_CoatOuter", (0.125, 0.155, 0.220, 1.0), metallic=0.06, roughness=0.38)
+    mat_canvas = make_mat("Mat_FieldCanvas", (0.92, 0.905, 0.875, 1.0), metallic=0.02, roughness=0.62)
+    mat_graphic = make_mat("Mat_VesperGraphic", (0.95, 0.95, 0.95, 1.0), metallic=0.04, roughness=0.45)
+    mat_trim = make_mat("Mat_CoatTrim", (0.86, 0.89, 0.94, 1.0), metallic=0.90, roughness=0.20)
+    mat_leather = make_mat("Mat_Leather", (0.055, 0.060, 0.075, 1.0), metallic=0.14, roughness=0.28)
+    mat_crimson = make_mat("Mat_CrimsonAccent", (0.92, 0.22, 0.12, 1.0), metallic=0.10, roughness=0.40)
+    mat_sole = make_mat("Mat_SoleWhite", (0.88, 0.86, 0.82, 1.0), metallic=0.02, roughness=0.50)
     mat_sneaker = make_mat("Mat_ZZZSneaker", (0.95, 0.95, 0.95, 1.0), metallic=0.04, roughness=0.38)
     mat_cyan = make_mat("Mat_EmissiveCyan", (0.30, 0.90, 1.00, 1.0), metallic=0.10, roughness=0.15,
                         emission=(0.30, 0.90, 1.00, 1.0), emission_strength=3.0)
 
     # ==========================================================================
-    # 1) SCULPTED ZZZ HAIR + CYBER CLIPS + TACTICAL COMM HEADSET
+    # 1) SCULPTED ZZZ HAIR + CYBER CLIPS + INDUSTRIAL COMM HEADSET
     # ==========================================================================
-    zzz_hair = build_zzz_hair_and_headset(armature, face_obj, skin, mat_hair, mat_trim, mat_leather, mat_crimson, mat_cyan)
+    zzz_hair = build_zzz_hair_and_headset(armature, face_obj, skin, mat_hair, mat_hair_inner, mat_trim, mat_leather, mat_crimson, mat_cyan)
 
     # ==========================================================================
-    # 2) CONFORMAL BISECTED INNER CROP-TOP, SHORTS & RAZOR-CLEAN ASYMMETRICAL LEGWEAR
+    # 2) HIGH-NECK RIBBED COMPRESSION TOP, SHORTS & ASYMMETRICAL LEGWEAR
     # ==========================================================================
     inner_top = extract_bisected_shell(
-        skin, "InnerCropTop", 0.985, 1.308, 0.0052, mat_bodysuit,
-        solidify=0.0020, side_lock=0, x_max=0.155, subdiv=0, smooth_iters=1
+        skin, "InnerCropTop", 0.985, 1.332, 0.0052, mat_bodysuit,
+        solidify=0.0022, side_lock=0, x_max=0.155, subdiv=0, smooth_iters=1
     )
+    # High-neck ribbed compression turtleneck closing collarbone cleanly (zero jagged body seam!)
+    inner_neck = extract_bisected_shell(
+        skin, "InnerTurtleneck", 1.326, 1.366, 0.0064, mat_bodysuit,
+        solidify=0.0022, side_lock=0, x_max=0.068, subdiv=0, smooth_iters=1
+    )
+    for v in inner_neck.data.vertices:
+        if 1.330 < v.co.z < 1.364:
+            ang = math.atan2(v.co.y, v.co.x)
+            rib = 0.0011 * math.sin(ang * 28.0)
+            r_xy = math.hypot(v.co.x, v.co.y)
+            if r_xy > 1e-4:
+                v.co.x += (v.co.x / r_xy) * rib
+                v.co.y += (v.co.y / r_xy) * rib
+    neck_zip = add_box("TurtleneckZip", (0.0, 0.064, 1.346), (0.007, 0.006, 0.030), mat_trim, bevel=0.0012)
+    neck_ring = add_cyl("TurtleneckRing", (0.0, 0.068, 1.334), 0.006, 0.003, mat_trim,
+                        rot=(math.radians(80), 0, 0), verts=14, bevel=0.0008)
+
     inner_shorts = extract_bisected_shell(
         skin, "InnerShorts", 0.748, 0.995, 0.0055, mat_bodysuit,
         solidify=0.0020, side_lock=0, x_max=0.165, subdiv=0, smooth_iters=1
     )
     sternum_strap = extract_shell_from_skin(
         skin, "SternumStrap",
-        lambda c: (1.23 <= c.z <= 1.325) and (abs(c.x) <= 0.024) and (c.y > 0.03),
-        0.0074, mat_leather, solidify=0.0018, subdiv=0, smooth_iters=2
+        lambda c: (1.23 <= c.z <= 1.325) and (abs(c.x) <= 0.022) and (c.y > 0.03),
+        0.0078, mat_leather, solidify=0.0020, subdiv=0, smooth_iters=2
     )
-    sternum_clasp = add_box("SternumClasp", (0.0, 0.098, 1.280), (0.022, 0.009, 0.022), mat_trim, bevel=0.003)
+    sternum_clasp = add_box("SternumClasp", (0.0, 0.100, 1.278), (0.024, 0.010, 0.022), mat_trim, bevel=0.003)
 
-    # Conformal Shino-topology thigh-high stocking & ankle sock (1:1 knee bending + razor-crisp bisected cuffs, zero inner sliver!)
+    # Asymmetrical Legwear: Left sheer-charcoal thigh-high stocking + leather/vermilion garter buckle;
+    # Right scrunched chalk-ivory ribbed tech-sock + vermilion cuff
     left_stocking = extract_bisected_shell(
-        skin, "LeftStocking", 0.148, 0.668, 0.0062, mat_bodysuit,
+        skin, "LeftStocking", 0.148, 0.674, 0.0060, mat_bodysuit,
         solidify=0.0018, side_lock=-1, subdiv=0, smooth_iters=0
+    )
+    left_garter_band = extract_bisected_shell(
+        skin, "LeftGarterLeather", 0.652, 0.676, 0.0080, mat_leather,
+        solidify=0.0020, side_lock=-1, subdiv=0, smooth_iters=0
     )
     left_garter = extract_bisected_shell(
-        skin, "LeftStockingGarter", 0.652, 0.672, 0.0082, mat_crimson,
-        solidify=0.0018, side_lock=-1, subdiv=0, smooth_iters=0
+        skin, "LeftStockingGarter", 0.660, 0.670, 0.0094, mat_crimson,
+        solidify=0.0016, side_lock=-1, subdiv=0, smooth_iters=0
     )
+    garter_clasp = add_box("LeftGarterBuckle", (-0.112, 0.056, 0.664), (0.018, 0.008, 0.018), mat_trim,
+                           rot=(0, 0, math.radians(-22)), bevel=0.0018)
+
     right_sock = extract_bisected_shell(
-        skin, "RightAnkleSock", 0.148, 0.340, 0.0062, mat_canvas,
-        solidify=0.0018, side_lock=+1, subdiv=0, smooth_iters=0
+        skin, "RightAnkleSock", 0.148, 0.346, 0.0062, mat_canvas,
+        solidify=0.0020, side_lock=+1, subdiv=0, smooth_iters=0
     )
+    for v in right_sock.data.vertices:
+        if 0.165 < v.co.z < 0.335:
+            scrunch = 0.0034 * math.sin(v.co.z * 220.0) + 0.0010 * math.cos(v.co.z * 115.0)
+            v.co.x += math.copysign(scrunch, v.co.x)
+            v.co.y += scrunch * 0.85
     right_sock_band = extract_bisected_shell(
-        skin, "RightSockCuff", 0.320, 0.344, 0.0082, mat_crimson,
+        skin, "RightSockCuff", 0.326, 0.348, 0.0084, mat_crimson,
         solidify=0.0018, side_lock=+1, subdiv=0, smooth_iters=0
     )
-    for torso_part in (inner_top, inner_shorts, sternum_strap, sternum_clasp):
+
+    for torso_part in (inner_top, inner_neck, neck_zip, neck_ring, inner_shorts, sternum_strap, sternum_clasp):
         transfer_weights_only(torso_part, skin, side_lock=0, smooth_weights=1, enforce_lr_split=True)
-    for left_part in (left_stocking, left_garter):
+    for left_part in (left_stocking, left_garter_band, left_garter, garter_clasp):
         transfer_weights_only(left_part, skin, side_lock=-1, smooth_weights=1)
     for right_part in (right_sock, right_sock_band):
         transfer_weights_only(right_part, skin, side_lock=+1, smooth_weights=1)
 
-    innerwear = join_objects([inner_top, inner_shorts, sternum_strap, sternum_clasp, left_stocking, left_garter, right_sock, right_sock_band],
-                             "Vesper_Innerwear")
+    innerwear = join_objects(
+        [inner_top, inner_neck, neck_zip, neck_ring, inner_shorts, sternum_strap, sternum_clasp,
+         left_stocking, left_garter_band, left_garter, garter_clasp, right_sock, right_sock_band],
+        "Vesper_Innerwear"
+    )
     innerwear.parent = armature
     arm_iw = innerwear.modifiers.new("Armature", "ARMATURE")
     arm_iw.object = armature
-    bake_character_ao(innerwear)
 
     # ==========================================================================
-    # 3) TAILORED CROPPED ZZZ STREETWEAR HOODIE-BOMBER (CONFORMAL BACK PANEL + DRAWSTRINGS)
+    # 3) HIGH-CONTRAST ZZZ BOMBER JACKET + DRAPED HOOD + GRAPHIC PATCH + RADIO
     # ==========================================================================
     coat_parts = []
     jacket_specs = [
-        (1.045, 0.024, 0.010, 0.48),
-        (1.110, 0.026, 0.014, 0.40),
-        (1.200, 0.024, 0.016, 0.34),
-        (1.280, 0.020, 0.014, 0.28),
-        (1.335, 0.017, 0.012, 0.24),
+        (1.045, 0.022, 0.008, 0.44),
+        (1.092, 0.025, 0.012, 0.40),
+        (1.135, 0.027, 0.015, 0.36),
+        (1.215, 0.024, 0.015, 0.32),
+        (1.285, 0.020, 0.013, 0.27),
+        (1.338, 0.017, 0.011, 0.24),
     ]
     jacket_rings = [
-        _sample_skin_ring(surface, z, cx_half=0.165, offset=off, n_seg=26, open_front_gap=gap, front_bias=fb)
+        _sample_skin_ring(surface, z, cx_half=0.165, offset=off, n_seg=28, open_front_gap=gap, front_bias=fb)
         for z, off, fb, gap in jacket_specs
     ]
+    # 60/30/10: Lower ribbed waist hem in Obsidian-Slate (0), upper jacket body in Chalk-Ivory (1)
     jacket_torso = loft_rings("BomberTorso", jacket_rings, None, closed_loop=False, cap_ends=False,
-                              material_per_ring=[0, 0, 0, 1], materials=[mat_coat, mat_canvas])
+                              material_per_ring=[0, 0, 1, 1, 1], materials=[mat_coat, mat_canvas])
     sol_j = jacket_torso.modifiers.new("Solidify", "SOLIDIFY")
-    sol_j.thickness = 0.0042
+    sol_j.thickness = 0.0044
     sol_j.offset = 1.0
     sub_j = jacket_torso.modifiers.new("Subsurf", "SUBSURF")
     sub_j.levels = 1
     sub_j.render_levels = 1
     apply_all_modifiers(jacket_torso)
-    # Conformal Belle-style vermilion & pearl-ivory back panel directly on curved BomberTorso faces (no box slab!)
-    jacket_torso.data.materials.append(mat_crimson)
-    for f in jacket_torso.data.polygons:
-        x, y, z = f.center
-        if y < -0.055 and abs(x) < 0.082 and 1.125 < z < 1.265:
-            f.material_index = 1 if 1.225 < z < 1.252 else 2
+
+    # Sculpt subtle ribbed elastic waistband undulations at bottom hem (z < 1.115) & gentle waist folds
+    for v in jacket_torso.data.vertices:
+        co = v.co
+        if co.z < 1.115:
+            ang = math.atan2(co.y, co.x)
+            w_rib = max(0.0, (1.115 - co.z) / 0.070)
+            rib = 0.0020 * math.sin(ang * 34.0) * w_rib
+            r_xy = math.hypot(co.x, co.y)
+            if r_xy > 1e-4:
+                co.x += (co.x / r_xy) * rib
+                co.y += (co.y / r_xy) * rib
+        elif co.z < 1.24:
+            fold = 0.0038 * math.sin(co.z * 72.0 + co.x * 16.0)
+            co.y += fold * (1.0 if co.y > 0 else -1.0) * 0.55
     auto_uv(jacket_torso)
     coat_parts.append(jacket_torso)
 
-    # Fit the hardware to the finished jacket rather than the body underneath it.
+    # Raised 3D color-block waist seam piping along jacket_rings[2] (z=1.135)
+    waist_seam_pts = [
+        tuple(p + Vector((p.x, p.y, 0.0)).normalized() * 0.0048)
+        for p in jacket_rings[2][::2]
+    ]
+    if tuple(jacket_rings[2][-1] + Vector((jacket_rings[2][-1].x, jacket_rings[2][-1].y, 0.0)).normalized() * 0.0048) != waist_seam_pts[-1]:
+        p_end = jacket_rings[2][-1]
+        waist_seam_pts.append(tuple(p_end + Vector((p_end.x, p_end.y, 0.0)).normalized() * 0.0048))
+    coat_parts.append(loft_hair_strand("JacketWaistPiping", waist_seam_pts, 0.0036, 0.0036, 0.0024, mat_leather, steps=2))
+
     jacket_surface = BVHTree.FromPolygons(
         [v.co for v in jacket_torso.data.vertices],
         [tuple(face.vertices) for face in jacket_torso.data.polygons],
     )
+
+    # UV-mapped ZZZ Graphic Back Patch ("04 // VESPER") conformed to curved upper-back shell
+    patch_bm = bmesh.new()
+    nx_p, nz_p = 7, 7
+    p_verts = []
+    for iz in range(nz_p):
+        vz = 1.148 + (iz / (nz_p - 1)) * 0.118
+        row_v = []
+        for ix in range(nx_p):
+            vx = -0.066 + (ix / (nx_p - 1)) * 0.132
+            pt, nrm, _, _ = jacket_surface.ray_cast(Vector((vx, -0.45, vz)), Vector((0, 1, 0)))
+            if pt is None:
+                pt = Vector((vx, -0.105, vz))
+                nrm = Vector((0, -1, 0))
+            row_v.append(patch_bm.verts.new(pt + nrm * 0.0026))
+        p_verts.append(row_v)
+    for iz in range(nz_p - 1):
+        for ix in range(nx_p - 1):
+            patch_bm.faces.new((p_verts[iz][ix], p_verts[iz][ix + 1], p_verts[iz + 1][ix + 1], p_verts[iz + 1][ix]))
+    patch_bm.normal_update()
+    patch_mesh = bpy.data.meshes.new("BackGraphicPanel_mesh")
+    patch_bm.to_mesh(patch_mesh)
+    patch_bm.free()
+    patch_obj = bpy.data.objects.new("BackGraphicPanel", patch_mesh)
+    bpy.context.collection.objects.link(patch_obj)
+    patch_obj.data.materials.append(mat_graphic)
+    sol_p = patch_obj.modifiers.new("Solidify", "SOLIDIFY")
+    sol_p.thickness = 0.0022
+    sol_p.offset = 1.0
+    apply_all_modifiers(patch_obj)
+    uv_p = patch_obj.data.uv_layers.new(name="UVMap").data
+    for poly in patch_obj.data.polygons:
+        for li in poly.loop_indices:
+            co = patch_obj.data.vertices[patch_obj.data.loops[li].vertex_index].co
+            uv_p[li].uv = (min(1.0, max(0.0, (co.x + 0.066) / 0.132)), min(1.0, max(0.0, (co.z - 1.148) / 0.118)))
+    set_smooth(patch_obj)
+    coat_parts.append(patch_obj)
+
+    # Tailored front pockets, storm welts, continuous metallic zipper rails & slider pull-tab
     for side in (-1, 1):
         upper = []
-        for x, z in ((.074, 1.159), (.091, 1.156), (.107, 1.148), (.122, 1.136)):
-            point, normal, _, _ = jacket_surface.ray_cast(Vector((side * x, .31, z)), Vector((0, -1, 0)))
+        for x, z in ((0.072, 1.162), (0.089, 1.158), (0.105, 1.149), (0.120, 1.136)):
+            point, normal, _, _ = jacket_surface.ray_cast(Vector((side * x, 0.31, z)), Vector((0, -1, 0)))
             if point is not None:
-                upper.append(point + normal * .0022)
+                upper.append(point + normal * 0.0025)
         if len(upper) == 4:
-            lower = [p - Vector((0.0, .002, .015)) for p in upper]
+            lower = [p - Vector((0.0, 0.002, 0.015)) for p in upper]
             welt = loft_rings(f"PocketWelt_{side}", [[a, b] for a, b in zip(upper, lower)],
                               mat_leather, closed_loop=False)
             solid = welt.modifiers.new("Folded pocket edge", "SOLIDIFY")
-            solid.thickness = .0022
+            solid.thickness = 0.0026
             apply_all_modifiers(welt)
             auto_uv(welt)
             coat_parts.append(welt)
-            coat_parts.append(add_box(f"PocketSnap_{side}", upper[1] - Vector((0, 0, .007)),
-                                      (.008, .004, .008), mat_trim, bevel=.0016))
+            coat_parts.append(add_box(f"PocketSnap_{side}", upper[1] - Vector((0, 0, 0.007)),
+                                      (0.009, 0.005, 0.009), mat_trim, bevel=0.0018))
 
-        # A supporting zipper tape follows the open front edge.
         edge = [ring[0 if side < 0 else -1] for ring in jacket_rings]
-        path = [(p.x, p.y + .0035, p.z) for p in edge]
-        coat_parts.append(loft_hair_strand(f"FrontZipTape_{side}", path, .008, .006, .003,
-                                            mat_leather, steps=4))
-        for lower, higher in zip(edge[:-1], edge[1:]):
-            length = (higher - lower).length
-            count = max(1, int(length / .010))
-            lean = math.atan2(higher.x - lower.x, higher.z - lower.z)
-            for i in range(count):
-                point = lower.lerp(higher, (i + .5) / count) + Vector((0, .0062, 0))
-                coat_parts.append(add_box(f"ZipTooth_{side}", point, (.0055, .0036, .0032),
-                                          mat_trim, rot=(0, lean, 0), bevel=.0006, segments=1))
+        path_tape = [(p.x, p.y + 0.0032, p.z) for p in edge]
+        path_rail = [(p.x + side * 0.001, p.y + 0.0058, p.z) for p in edge]
+        coat_parts.append(loft_hair_strand(f"FrontZipTape_{side}", path_tape, 0.009, 0.007, 0.003, mat_leather, steps=4))
+        coat_parts.append(loft_hair_strand(f"FrontZipRail_{side}", path_rail, 0.0042, 0.0036, 0.0022, mat_trim, steps=4))
+    # Metallic zipper slider & pull-tab at lower-left lapel
+    zip_anchor = jacket_rings[1][0]
+    coat_parts.append(add_box("FrontZipSlider", (zip_anchor.x, zip_anchor.y + 0.0075, zip_anchor.z),
+                              (0.010, 0.006, 0.014), mat_trim, bevel=0.0016))
+    coat_parts.append(add_box("FrontZipPullTab", (zip_anchor.x - 0.002, zip_anchor.y + 0.010, zip_anchor.z - 0.013),
+                              (0.007, 0.003, 0.016), mat_crimson, rot=(math.radians(12), 0, 0), bevel=0.001))
 
-    # Structured canvas collar with a contrasting inner fold.
+    # Tailored Double-Layer Stand Collar (Chalk-Ivory outer + Hazard-Vermilion inner lining + chrome collar snaps)
     collar_rings = []
     for cz, rad, ox, oy in [
-        (1.328, 0.076, 0.0, -0.010),
-        (1.362, 0.088, 0.0, -0.016),
-        (1.396, 0.095, 0.0, -0.022),
-        (1.374, 0.084, 0.0, -0.018),
+        (1.326, 0.072, 0.0, -0.010),
+        (1.356, 0.082, 0.0, -0.015),
+        (1.384, 0.087, 0.0, -0.020),
+        (1.366, 0.077, 0.0, -0.016),
     ]:
         ring = []
-        for s in range(20):
-            ang = math.pi * 0.70 + (math.pi * 1.60) * (s / 19.0)
+        for s in range(22):
+            ang = math.pi * 0.72 + (math.pi * 1.56) * (s / 21.0)
             ring.append(Vector((math.cos(ang) * rad, oy + math.sin(ang) * rad * 0.90, cz)))
         collar_rings.append(ring)
     stand_collar = loft_rings("BomberStandCollar", collar_rings, None, closed_loop=False, cap_ends=False,
                               material_per_ring=[0, 0, 1], materials=[mat_canvas, mat_crimson])
     sol_c = stand_collar.modifiers.new("Solidify", "SOLIDIFY")
-    sol_c.thickness = 0.0042
+    sol_c.thickness = 0.0040
     sol_c.offset = 1.0
     sub_c = stand_collar.modifiers.new("Subsurf", "SUBSURF")
     sub_c.levels = 1
@@ -974,48 +1318,115 @@ def build_vesper_outfit():
     apply_all_modifiers(stand_collar)
     auto_uv(stand_collar)
     coat_parts.append(stand_collar)
+    for side in (-1, 1):
+        coat_parts.append(add_cyl(f"CollarSnap_{side}", (side * 0.068, 0.044, 1.362), 0.005, 0.004, mat_trim,
+                                  rot=(math.radians(82), 0, math.radians(-side * 35)), verts=14, bevel=0.001))
 
-    # Twin tapered hoodie drawstrings + metallic aglets draping cleanly from collar lapel
+    # Sculpted Draped Resting Back Hood (adds crisp AAA silhouette depth behind shoulders!)
+    hood_rings = []
+    for hz, hy, hw, hd in [
+        (1.345, -0.058, 0.090, 0.024),
+        (1.318, -0.088, 0.108, 0.036),
+        (1.275, -0.104, 0.102, 0.038),
+        (1.248, -0.092, 0.082, 0.024),
+    ]:
+        ring = []
+        for s in range(16):
+            ang = (s / 15.0) * math.pi
+            x = -hw * math.cos(ang)
+            y = hy - hd * math.sin(ang)
+            z = hz + 0.008 * math.sin(ang * 2.0)
+            ring.append(Vector((x, y, z)))
+        hood_rings.append(ring)
+    draped_hood = loft_rings("BomberDrapedHood", hood_rings, None, closed_loop=False, cap_ends=False,
+                             material_per_ring=[1, 0, 0], materials=[mat_canvas, mat_crimson])
+    sol_hd = draped_hood.modifiers.new("Solidify", "SOLIDIFY")
+    sol_hd.thickness = 0.0045
+    sol_hd.offset = 1.0
+    sub_hd = draped_hood.modifiers.new("Subsurf", "SUBSURF")
+    sub_hd.levels = 1
+    sub_hd.render_levels = 1
+    apply_all_modifiers(draped_hood)
+    auto_uv(draped_hood)
+    coat_parts.append(draped_hood)
+
+    # Twin tapered drawstrings + metallic aglets draping cleanly from collar lapel
     for side in (-1, 1):
         cord_pts = [
-            (side * 0.056, 0.068, 1.334),
-            (side * 0.048, 0.094, 1.280),
-            (side * 0.044, 0.104, 1.228),
-            (side * 0.042, 0.098, 1.186),
+            (side * 0.054, 0.068, 1.334),
+            (side * 0.046, 0.092, 1.280),
+            (side * 0.042, 0.102, 1.228),
+            (side * 0.040, 0.096, 1.186),
         ]
         cord = loft_hair_strand(f"HoodCord_{side}", cord_pts, 0.0032, 0.0026, 0.0030, mat_canvas, steps=3)
-        aglet = add_cyl(f"HoodAglet_{side}", (side * 0.042, 0.097, 1.178), 0.0035, 0.014, mat_trim, verts=12)
+        aglet = add_cyl(f"HoodAglet_{side}", (side * 0.040, 0.095, 1.178), 0.0036, 0.015, mat_trim, verts=12)
         coat_parts.extend([cord, aglet])
 
-    # Jacket sleeves with generous bomber drape + contrast canvas shoulder yoke + forearm guards + cuffs
+    # Bomber Sleeves: Chalk-Ivory upper arm/shoulder + Obsidian-Slate lower sleeve + Leather forearm guard + elbow crease folds
     sleeves = extract_shell_from_skin(
         skin, "BomberSleeves",
         lambda c: (1.16 <= c.z <= 1.40) and (0.145 <= abs(c.x) <= 0.402),
-        0.0165, mat_coat, solidify=0.0040, subdiv=1, smooth_iters=5
+        0.0175, mat_canvas, solidify=0.0042, subdiv=1, smooth_iters=5
     )
-    sleeves.data.materials.append(mat_canvas)
+    sleeves.data.materials.append(mat_coat)
     sleeves.data.materials.append(mat_leather)
     for f in sleeves.data.polygons:
         x, y, z = f.center
-        if 0.145 < abs(x) < 0.255 and z > 1.295:
-            f.material_index = 1
-        elif abs(x) > 0.375:
+        if abs(x) > 0.365:
             f.material_index = 2
+        elif abs(x) >= 0.275:
+            f.material_index = 1
+    for v in sleeves.data.vertices:
+        ax = abs(v.co.x)
+        if 0.25 < ax < 0.36:
+            fold = 0.0044 * math.sin(ax * 170.0) * math.exp(-((ax - 0.305) / 0.042) ** 2)
+            v.co.y += fold
+            v.co.z += fold * 0.65
     coat_parts.append(sleeves)
 
-    # A raised shoulder yoke and contrast binding keep the jacket readable from behind.
+    # Raised shoulder yoke + 3D chamfered shoulder epaulette plates + upper-left sleeve cargo pocket
     yoke = extract_shell_from_skin(
         skin, "HarborShoulderYoke",
         lambda c: c.y < 0.015 and 1.275 <= c.z <= 1.382 and abs(c.x) < 0.171,
-        0.0255, mat_canvas, solidify=0.0030, subdiv=1, smooth_iters=4
+        0.0255, mat_canvas, solidify=0.0032, subdiv=1, smooth_iters=4
     )
     arm_band = extract_shell_from_skin(
         skin, "SignalArmband",
         lambda c: (1.225 <= c.z <= 1.355) and (0.215 <= c.x <= 0.285),
-        0.0215, mat_crimson, solidify=0.0028, subdiv=1, smooth_iters=3
+        0.0225, mat_crimson, solidify=0.0028, subdiv=1, smooth_iters=3
     )
     coat_parts.extend([yoke, arm_band])
+    if arm_band.data.vertices:
+        ab_vs = [v.co for v in arm_band.data.vertices]
+        ab_cx = sum(p.x for p in ab_vs) / len(ab_vs)
+        ab_cy = sum(p.y for p in ab_vs) / len(ab_vs)
+        ab_cz = sum(p.z for p in ab_vs) / len(ab_vs)
+        front_pt = max(ab_vs, key=lambda p: p.y)
+        coat_parts.append(add_box(
+            "SignalArmbandClasp",
+            (ab_cx, front_pt.y + 0.0025, ab_cz),
+            (0.018, 0.008, 0.022), mat_trim,
+            rot=(0, math.radians(-16), 0), bevel=0.002
+        ))
+        coat_parts.append(add_box(
+            "SignalArmbandKeeper",
+            (ab_cx - 0.012, ab_cy + 0.022, ab_cz + 0.002),
+            (0.008, 0.024, 0.024), mat_leather,
+            rot=(0, math.radians(-16), 0), bevel=0.0015
+        ))
+
     for side in (-1, 1):
+        # 3D beveled shoulder epaulette armor tab
+        coat_parts.append(add_box(f"ShoulderEpaulette_{side}", (side * 0.168, 0.002, 1.366),
+                                  (0.056, 0.048, 0.010), mat_coat,
+                                  rot=(0, math.radians(-side * 18), 0), bevel=0.003))
+        coat_parts.append(add_box(f"EpauletteLoop_{side}", (side * 0.144, 0.002, 1.372),
+                                  (0.014, 0.024, 0.008), mat_crimson,
+                                  rot=(0, math.radians(-side * 18), 0), bevel=0.0015))
+        if side < 0:
+            coat_parts.append(add_box("ShoulderCyanPip", (-0.184, 0.014, 1.360),
+                                      (0.012, 0.006, 0.005), mat_cyan, bevel=0.001))
+
         piping_path = []
         for x, z in ((0.021, 1.277), (0.055, 1.285), (0.101, 1.302), (0.147, 1.323)):
             point, normal, _, _ = surface.ray_cast(Vector((side * x, -0.55, z)), Vector((0, 1, 0)))
@@ -1026,6 +1437,14 @@ def build_vesper_outfit():
                 f"YokeBinding_{side}", piping_path, 0.0058, 0.0048, 0.0034, mat_crimson, steps=3
             ))
 
+    # Upper-left sleeve conformed tactical utility pocket + vermilion pull tab
+    coat_parts.append(add_box("SleeveUtilityPocket", (-0.250, -0.012, 1.278), (0.044, 0.044, 0.056), mat_coat,
+                              rot=(0, math.radians(16), 0), bevel=0.005, segments=2))
+    coat_parts.append(add_box("SleevePocketFlap", (-0.246, -0.012, 1.298), (0.047, 0.047, 0.018), mat_leather,
+                              rot=(0, math.radians(16), 0), bevel=0.003))
+    coat_parts.append(add_box("SleevePocketTag", (-0.268, 0.012, 1.286), (0.006, 0.008, 0.022), mat_crimson,
+                              rot=(0, math.radians(16), 0), bevel=0.001))
+
     for side in (-1, 1):
         # Sleeve ribbed wrist cuff + chrome D-ring buckle
         x_levels = [0.392, 0.412, 0.428]
@@ -1034,19 +1453,19 @@ def build_vesper_outfit():
             band = [co for co in skin_verts if abs(side * co.x - xl) < 0.025 and 1.15 <= co.z <= 1.40]
             cy = sum(co.y for co in band) / len(band)
             cz = sum(co.z for co in band) / len(band)
-            ry = max(abs(co.y - cy) for co in band) + 0.0065
-            rz = max(abs(co.z - cz) for co in band) + 0.0065
+            ry = max(abs(co.y - cy) for co in band) + 0.0070
+            rz = max(abs(co.z - cz) for co in band) + 0.0070
             rings.append([Vector((side * xl, cy + math.cos(s * TAU_K) * ry, cz + math.sin(s * TAU_K) * rz))
                           for s, TAU_K in [(k, 2.0 * math.pi / 20) for k in range(20)]])
         cuff = loft_rings(f"BomberCuff_{side}", rings, mat_leather, closed_loop=True, cap_ends=False)
         sol_cf = cuff.modifiers.new("Solidify", "SOLIDIFY")
-        sol_cf.thickness = 0.0025
+        sol_cf.thickness = 0.0028
         sol_cf.offset = 1.0
         apply_all_modifiers(cuff)
         coat_parts.append(cuff)
         coat_parts.append(add_box(f"CuffSnap_{side}", (side * 0.415, 0.015, 1.335), (0.018, 0.012, 0.014), mat_trim, bevel=0.002))
 
-    # Draped chest-to-waist cross-body sling with beveled metallic release buckle
+    # Draped chest-to-waist cross-body sling + metallic release buckle + sculpted mini tactical comms radio
     for side in (-1, 1):
         rings = []
         for row in range(24):
@@ -1059,33 +1478,44 @@ def build_vesper_outfit():
                 if point is None:
                     point = Vector((cx + dx, side * 0.09, z))
                     normal = Vector((0, side, 0))
-                corners.append(point + normal * (0.025 + rise))
+                corners.append(point + normal * (0.026 + rise))
             rings.append(corners if side > 0 else corners[::-1])
-        sling = loft_rings("BomberCrossSling", rings, None, cap_ends=True,
+        sling = loft_rings(f"BomberCrossSling_{side}", rings, None, cap_ends=True,
                            material_per_ring=[1 if i in (4, 5, 18) else 0 for i in range(23)],
                            materials=[mat_leather, mat_trim])
         coat_parts.append(sling)
 
-    coat = join_objects(coat_parts, "Vesper_Coat", run_auto_uv=False)
+    # Mini tactical comms radio clipped to front-left chest sling
+    r_pt, r_nrm, _, _ = surface.ray_cast(Vector((-0.055, 0.45, 1.245)), Vector((0, -1, 0)))
+    if r_pt is None:
+        r_pt, r_nrm = Vector((-0.055, 0.095, 1.245)), Vector((0, 1, 0))
+    rad_pos = r_pt + r_nrm * 0.036
+    coat_parts.append(add_box("ChestCommsRadio", rad_pos, (0.024, 0.016, 0.044), mat_leather,
+                              rot=(math.radians(-8), math.radians(18), 0), bevel=0.003))
+    coat_parts.append(add_cyl("ChestCommsAntenna", rad_pos + Vector((-0.010, 0.0, 0.036)), 0.0025, 0.036, mat_leather,
+                              rot=(0, math.radians(18), 0), verts=10, bevel=0.0005))
+    coat_parts.append(add_box("ChestCommsLED", rad_pos + Vector((0.006, 0.009, 0.012)), (0.008, 0.003, 0.004), mat_cyan,
+                              rot=(math.radians(-8), math.radians(18), 0), bevel=0.0008))
+
+    coat = join_objects(coat_parts, "Vesper_Coat", skip_uv_mats={"Mat_VesperGraphic"})
     transfer_weights_and_bind(coat, skin, armature, smooth_weights=2)
-    bake_character_ao(coat)
 
     # ==========================================================================
-    # 4) SLIM CRISP KNIFE-PLEAT UTILITY WRAP-SKIRT + COBRA BELT RIG
+    # 4) CLEAN KNIFE-PLEAT WRAP-SKIRT + COBRA BELT + CURVED LANYARD + HOLSTER
     # ==========================================================================
     skirt_parts = []
-    # Slim tailored ZZZ mini wrap-skirt: crisp sawtooth pleats (72 segs = 24 knife-pleats) + sharp edge split!
+    # Clean continuous 24-knife-pleat skirt (no broken hem notch!) with crisp Chalk-Ivory lower accent band
     skirt_rings = []
     n_skirt = 72
     skirt_rows = [(0.978, 0.012, 0.000, 0.138, 0.092),
-                  (0.900, 0.014, 0.004, 0.148, 0.102),
-                  (0.818, 0.016, 0.009, 0.158, 0.112),
-                  (0.742, 0.018, 0.012, 0.166, 0.120)]
-    for row_idx, (sz, base_off, pleat_amp, min_rx, min_ry) in enumerate(skirt_rows):
+                  (0.900, 0.014, 0.006, 0.148, 0.102),
+                  (0.818, 0.016, 0.012, 0.158, 0.112),
+                  (0.768, 0.017, 0.015, 0.163, 0.117),
+                  (0.742, 0.018, 0.0165, 0.166, 0.120)]
+    for sz, base_off, pleat_amp, min_rx, min_ry in skirt_rows:
         ring = []
         for s in range(n_skirt):
             ang = (s / n_skirt) * 2.0 * math.pi
-            # Crisp 3-point sawtooth knife-pleat waveform (outer fold ridge -> sharp tuck -> inner crease)
             phase = s % 3
             pleat = pleat_amp * (1.0 if phase == 0 else (-0.85 if phase == 2 else 0.15))
             ray_dir = Vector((math.cos(ang), math.sin(ang), 0.0))
@@ -1095,79 +1525,148 @@ def build_vesper_outfit():
             px = max(abs(rad_pt.x), abs(ex)) * (1.0 if ray_dir.x >= 0 else -1.0)
             py = max(abs(rad_pt.y), abs(ey)) * (1.0 if ray_dir.y >= 0 else -1.0)
             pt = Vector((px, py, sz)) + ray_dir * (base_off + pleat)
-            if row_idx == len(skirt_rows) - 1 and ray_dir.x > 0.12 and ray_dir.y > 0.25:
-                pt.z += 0.042  # ZZZ asymmetrical wrap-skirt thigh slit reveal
             ring.append(pt)
         skirt_rings.append(ring)
 
     skirt = loft_rings("UtilityPleatedSkirt", skirt_rings, None, closed_loop=True, cap_ends=False,
-                       material_per_ring=[0, 0, 1], materials=[mat_coat, mat_leather])
+                       material_per_ring=[0, 0, 0, 1], materials=[mat_coat, mat_canvas])
     sol_sk = skirt.modifiers.new("Solidify", "SOLIDIFY")
     sol_sk.thickness = 0.0028
     sol_sk.offset = 1.0
-    es_sk = skirt.modifiers.new("EdgeSplit", "EDGE_SPLIT")
-    es_sk.split_angle = math.radians(36)
     apply_all_modifiers(skirt)
     auto_uv(skirt)
     skirt_parts.append(skirt)
 
-    # Heavy Utility Waist Belt + Cobra Metal Buckle + Rear Pouches + Hanging Webbing Strap & Cyan ID Tag
+    # Overlapping front-right wrap panel + twin leather cinch straps with brushed-titanium buckles
+    wrap_rings = []
+    for sz, off, rx_m, ry_m in [(0.974, 0.022, 0.146, 0.098), (0.865, 0.028, 0.160, 0.112), (0.750, 0.032, 0.172, 0.124)]:
+        row_w = []
+        for s in range(14):
+            ang = math.pi * 0.16 + (math.pi * 0.38) * (s / 13.0)
+            ray_dir = Vector((math.cos(ang), math.sin(ang), 0.0))
+            p, _, _, _ = surface.ray_cast(Vector((0, 0, sz)) + ray_dir * 0.45, -ray_dir, 0.45)
+            rad_pt = p if p is not None else Vector((ray_dir.x * 0.14, ray_dir.y * 0.09, sz))
+            px = max(abs(rad_pt.x), abs(ray_dir.x * rx_m)) * (1.0 if ray_dir.x >= 0 else -1.0)
+            py = max(abs(rad_pt.y), abs(ray_dir.y * ry_m)) * (1.0 if ray_dir.y >= 0 else -1.0)
+            row_w.append(Vector((px, py, sz)) + ray_dir * off)
+        wrap_rings.append(row_w)
+    wrap_panel = loft_rings("SkirtWrapPanel", wrap_rings, mat_coat, closed_loop=False, cap_ends=False)
+    sol_wp = wrap_panel.modifiers.new("Solidify", "SOLIDIFY")
+    sol_wp.thickness = 0.0030
+    sol_wp.offset = 1.0
+    apply_all_modifiers(wrap_panel)
+    auto_uv(wrap_panel)
+    skirt_parts.append(wrap_panel)
+
+    for cinch_z in (0.900, 0.825):
+        c_pts = []
+        for s in range(7):
+            ang = math.pi * 0.04 + (math.pi * 0.16) * (s / 6.0)
+            ray_dir = Vector((math.cos(ang), math.sin(ang), 0.0))
+            p, _, _, _ = surface.ray_cast(Vector((0, 0, cinch_z)) + ray_dir * 0.45, -ray_dir, 0.45)
+            base_pt = p if p is not None else Vector((ray_dir.x * 0.15, ray_dir.y * 0.10, cinch_z))
+            c_pts.append(tuple(base_pt + ray_dir * 0.032))
+        skirt_parts.append(loft_hair_strand(f"SkirtCinchStrap_{cinch_z}", c_pts, 0.0085, 0.0085, 0.0032, mat_leather, steps=2))
+        b_pt = Vector(c_pts[3])
+        skirt_parts.append(add_box(f"SkirtCinchBuckle_{cinch_z}", b_pt - Vector((0.003, 0.001, 0)),
+                                   (0.009, 0.014, 0.018), mat_trim, rot=(0, 0, math.radians(-18)), bevel=0.0018))
+
+    # Heavy Utility Waist Belt + Multi-Part Cutout Cobra Buckle + Contoured Pouches + Curved Flowing Lanyard
     belt = extract_shell_from_skin(
         skin, "UtilityBelt",
         lambda c: (0.955 <= c.z <= 1.005) and (abs(c.x) <= 0.175),
         0.022, mat_leather, solidify=0.0052, subdiv=1, smooth_iters=3
     )
-    cobra_frame = add_box("CobraBuckleFrame", (0.0, 0.122, 0.980), (0.052, 0.014, 0.036), mat_trim, bevel=0.003)
-    cobra_latch_l = add_box("CobraTabL", (-0.020, 0.125, 0.980), (0.014, 0.010, 0.018), mat_crimson, bevel=0.002)
-    cobra_latch_r = add_box("CobraTabR", (0.020, 0.125, 0.980), (0.014, 0.010, 0.018), mat_crimson, bevel=0.002)
-    hanging_strap = add_box("HipHangingStrap", (-0.172, 0.035, 0.875), (0.012, 0.032, 0.195), mat_crimson,
-                            rot=(0, math.radians(-8), math.radians(10)), bevel=0.002)
-    id_badge = add_box("HipCyanBadge", (-0.180, 0.042, 0.815), (0.014, 0.028, 0.048), mat_trim,
-                       rot=(0, math.radians(-8), math.radians(10)), bevel=0.002)
-    id_led = add_box("HipCyanLED", (-0.186, 0.042, 0.822), (0.004, 0.018, 0.014), mat_cyan, bevel=0.001)
-    skirt_parts.extend([belt, cobra_frame, cobra_latch_l, cobra_latch_r, hanging_strap, id_badge, id_led])
+    # Multi-part hollow Cobra buckle (outer chrome bars + dark center lock + twin vermilion tabs)
+    cobra_top = add_box("CobraFrameTop", (0.0, 0.123, 0.994), (0.052, 0.014, 0.008), mat_trim, bevel=0.002)
+    cobra_bot = add_box("CobraFrameBot", (0.0, 0.123, 0.966), (0.052, 0.014, 0.008), mat_trim, bevel=0.002)
+    cobra_mid = add_box("CobraCenterLock", (0.0, 0.121, 0.980), (0.026, 0.012, 0.024), mat_leather, bevel=0.002)
+    cobra_latch_l = add_box("CobraTabL", (-0.022, 0.125, 0.980), (0.012, 0.011, 0.016), mat_crimson, bevel=0.002)
+    cobra_latch_r = add_box("CobraTabR", (0.022, 0.125, 0.980), (0.012, 0.011, 0.016), mat_crimson, bevel=0.002)
+
+    # Gracefully curving hanging lanyard along left hip with brushed-chrome carabiner + cyan holo ID badge
+    lanyard_pts = [
+        (-0.148, 0.052, 0.968),
+        (-0.172, 0.036, 0.900),
+        (-0.180, 0.020, 0.825),
+        (-0.174, 0.006, 0.755),
+    ]
+    hanging_strap = loft_hair_strand("HipFlowingLanyard", lanyard_pts, 0.014, 0.013, 0.0038, mat_crimson, steps=3)
+    carabiner = add_cyl("LanyardCarabiner", (-0.154, 0.048, 0.962), 0.010, 0.006, mat_trim,
+                        rot=(0, math.radians(78), 0), verts=16, bevel=0.0015)
+    id_badge = add_box("HipCyanBadge", (-0.173, 0.005, 0.735), (0.008, 0.030, 0.046), mat_trim,
+                       rot=(0, math.radians(10), math.radians(-8)), bevel=0.002)
+    id_led = add_box("HipCyanLED", (-0.178, 0.005, 0.742), (0.003, 0.018, 0.012), mat_cyan,
+                     rot=(0, math.radians(10), math.radians(-8)), bevel=0.0008)
+    skirt_parts.extend([belt, cobra_top, cobra_bot, cobra_mid, cobra_latch_l, cobra_latch_r,
+                        hanging_strap, carabiner, id_badge, id_led])
+
+    # Curved metallic streetwear hip chain draped from front-left waist loop to left carabiner
+    chain_pts = [
+        (-0.072, 0.112, 0.972),
+        (-0.108, 0.104, 0.916),
+        (-0.144, 0.088, 0.878),
+        (-0.162, 0.068, 0.904),
+        (-0.154, 0.048, 0.962),
+    ]
+    skirt_parts.append(loft_hair_strand("HipStreetChain", chain_pts, 0.0036, 0.0034, 0.0032, mat_trim, steps=4))
+    for ci, (cx_p, cy_p, cz_p) in enumerate(chain_pts[1:-1]):
+        skirt_parts.append(add_cyl(f"HipChainLink_{ci}", (cx_p, cy_p, cz_p), 0.0055, 0.0028, mat_trim,
+                                   rot=(math.radians(55), math.radians(-20), math.radians(25 * ci)), verts=10, bevel=0.0008))
 
     for side in (-1, 1):
-        pouch = add_box(f"RearPouch_{side}", (side * 0.098, -0.098, 0.960), (0.046, 0.022, 0.064), mat_leather,
+        pouch = add_box(f"RearPouch_{side}", (side * 0.098, -0.098, 0.958), (0.046, 0.022, 0.062), mat_leather,
                         rot=(math.radians(8), 0, math.radians(-side * 16)), bevel=0.006, segments=3)
-        clasp = add_box(f"PouchClasp_{side}", (side * 0.102, -0.110, 0.972), (0.018, 0.006, 0.016), mat_trim,
+        pouch_lid = add_box(f"RearPouchLid_{side}", (side * 0.099, -0.100, 0.978), (0.048, 0.024, 0.022), mat_coat,
+                            rot=(math.radians(8), 0, math.radians(-side * 16)), bevel=0.005, segments=2)
+        clasp = add_box(f"PouchClasp_{side}", (side * 0.103, -0.112, 0.968), (0.014, 0.006, 0.016), mat_trim,
                         rot=(math.radians(8), 0, math.radians(-side * 16)), bevel=0.002)
-        skirt_parts.extend([pouch, clasp])
+        molle = add_box(f"PouchMolle_{side}", (side * 0.101, -0.109, 0.942), (0.042, 0.004, 0.011), mat_crimson,
+                        rot=(math.radians(8), 0, math.radians(-side * 16)), bevel=0.001)
+        rivet_l = add_cyl(f"PouchRivetL_{side}", (side * 0.084, -0.111, 0.976), 0.0032, 0.003, mat_trim,
+                          rot=(math.radians(90), 0, math.radians(-side * 16)), verts=10, bevel=0.0006)
+        rivet_r = add_cyl(f"PouchRivetR_{side}", (side * 0.116, -0.108, 0.976), 0.0032, 0.003, mat_trim,
+                          rot=(math.radians(90), 0, math.radians(-side * 16)), verts=10, bevel=0.0006)
+        skirt_parts.extend([pouch, pouch_lid, clasp, molle, rivet_l, rivet_r])
 
-    # Right-thigh conformal bisected tactical holster strap + slim curved sheath (clear of skirt notch!)
-    thigh_strap = extract_bisected_shell(
-        skin, "ThighHolsterStrap", 0.625, 0.665, 0.0065, mat_leather,
+    # Right-thigh twin contoured straps + ergonomic sculpted holster shell
+    thigh_strap_top = extract_bisected_shell(
+        skin, "ThighHolsterStrapTop", 0.654, 0.678, 0.0065, mat_leather,
+        solidify=0.0024, side_lock=+1, subdiv=0, smooth_iters=1
+    )
+    thigh_strap_bot = extract_bisected_shell(
+        skin, "ThighHolsterStrapBot", 0.596, 0.616, 0.0065, mat_leather,
         solidify=0.0024, side_lock=+1, subdiv=0, smooth_iters=1
     )
     thigh_trim = extract_bisected_shell(
-        skin, "ThighHolsterAccent", 0.638, 0.654, 0.0086, mat_crimson,
+        skin, "ThighHolsterAccent", 0.662, 0.672, 0.0086, mat_crimson,
         solidify=0.0018, side_lock=+1, subdiv=0, smooth_iters=1
     )
-    holster_box = add_box("ThighHolster", (0.130, -0.006, 0.648), (0.018, 0.048, 0.092), mat_leather,
-                          rot=(math.radians(4), math.radians(5), 0), bevel=0.007, segments=4)
-    holster_stud = add_box("HolsterLatch", (0.140, 0.001, 0.665), (0.006, 0.016, 0.016), mat_trim, bevel=0.002)
-    thigh_parts = [thigh_strap, thigh_trim, holster_box, holster_stud]
+    holster_body = add_box("ThighHolsterBody", (0.131, -0.005, 0.642), (0.019, 0.048, 0.088), mat_leather,
+                           rot=(math.radians(4), math.radians(5), 0), bevel=0.007, segments=4)
+    holster_cuff = add_box("ThighHolsterCuff", (0.132, -0.003, 0.672), (0.021, 0.052, 0.022), mat_coat,
+                           rot=(math.radians(4), math.radians(5), 0), bevel=0.005, segments=3)
+    holster_stud = add_box("HolsterLatch", (0.142, 0.002, 0.668), (0.006, 0.016, 0.016), mat_trim, bevel=0.002)
+    thigh_parts = [thigh_strap_top, thigh_strap_bot, thigh_trim, holster_body, holster_cuff, holster_stud]
     for tp in thigh_parts:
         transfer_weights_only(tp, skin, side_lock=+1, smooth_weights=1)
     for wp in skirt_parts:
         transfer_weights_only(wp, skin, side_lock=0, smooth_weights=4)
     skirt_parts.extend(thigh_parts)
 
-    skirt_rig = join_objects(skirt_parts, "Vesper_SkirtRig")
+    skirt_rig = join_objects(skirt_parts, "Vesper_SkirtRig", run_auto_uv=True)
     skirt_rig.parent = armature
     arm_sk = skirt_rig.modifiers.new("Armature", "ARMATURE")
     arm_sk.object = armature
-    bake_character_ao(skirt_rig)
 
     # ==========================================================================
-    # 5) ANATOMICAL AAA ZZZ HIGH-TOP SNEAKERS (SHINO SHOE SCULPT + COLLAR) & BISECTED GLOVES
+    # 5) CHUNKY ZZZ HIGH-TOP SNEAKERS (TONGUE + 3D LACES + HEEL LOOP) & GLOVES
     # ==========================================================================
     bg_parts = []
     shoes_slot = next(i for i, m in enumerate(body.data.materials) if m and "Shoes" in m.name)
     body_mw = body.matrix_world.copy()
 
     for side in (-1, 1):
-        # 5a) Clone Shino's artist-modeled anatomical shoe mesh (curved sole, arch waist, tapered toe-box) per side
         shoe = body.copy()
         shoe.data = body.data.copy()
         shoe.name = f"ZZZSneaker_{side}"
@@ -1200,16 +1699,21 @@ def build_vesper_outfit():
         shoe_vs = [v.co for v in shoe.data.vertices]
         fx = sum(v.x for v in shoe_vs) / len(shoe_vs)
         fy = sum(v.y for v in shoe_vs) / len(shoe_vs)
-        # Sculpt subtle athletic ZZZ midsole rim flare + level rubber outsole bottom at z=0.000
+        y_min = min(v.y for v in shoe_vs)
+        y_max = max(v.y for v in shoe_vs)
+        y_span = max(1e-4, y_max - y_min)
+        z_min = min(v.z for v in shoe_vs)
+        z_span = max(1e-4, max(v.z for v in shoe_vs) - z_min)
+
         for v in shoe.data.vertices:
-            if 0.006 <= v.co.z <= 0.036:
+            if 0.006 <= v.co.z <= 0.038:
                 dx = v.co.x - fx
                 dy = v.co.y - fy
                 d2 = math.hypot(dx, dy)
                 if d2 > 1e-4:
-                    flare = 0.0045 * math.sin(((v.co.z - 0.006) / 0.030) * math.pi)
+                    flare = 0.0075 * math.sin(((v.co.z - 0.006) / 0.032) * math.pi)
                     v.co.x += (dx / d2) * flare
-                    v.co.y += (dy / d2) * flare * 0.85
+                    v.co.y += (dy / d2) * flare * 0.90
             if v.co.z < 0.004:
                 v.co.z = 0.000
             v.co.x = min(v.co.x, -0.003) if side < 0 else max(v.co.x, 0.003)
@@ -1218,11 +1722,6 @@ def build_vesper_outfit():
         shoe.data.materials.append(mat_sneaker)
         for f in shoe.data.polygons:
             f.material_index = 0
-        # Planar side-profile UVs (u=heel->toe, v=outsole->collar) mapping onto anti-aliased Vesper_Sneaker.png
-        y_min = min(v.y for v in shoe_vs)
-        y_span = max(1e-4, max(v.y for v in shoe_vs) - y_min)
-        z_min = min(v.z for v in shoe_vs)
-        z_span = max(1e-4, max(v.z for v in shoe_vs) - z_min)
         uv_obj = shoe.data.uv_layers.active or shoe.data.uv_layers.new(name="UVMap")
         uv_obj.name = "UVMap"
         uv_layer = uv_obj.data
@@ -1236,46 +1735,94 @@ def build_vesper_outfit():
         transfer_weights_only(shoe, skin, side_lock=side, smooth_weights=1)
         bg_parts.append(shoe)
 
-        # 5b) Seamless conformal high-top padded ankle collar + pearl collar rim + slim velcro strap (zero bricks!)
+        # 5b) Sculpted high-top collar, pearl rim, ankle strap + chrome buckle, padded tongue, 3D laces & heel pull-loop
         collar = extract_bisected_shell(
-            skin, f"HighTopCollar_{side}", 0.068, 0.160, 0.0068, mat_coat,
-            solidify=0.0032, side_lock=side, subdiv=0, smooth_iters=1
+            skin, f"HighTopCollar_{side}", 0.068, 0.160, 0.0072, mat_coat,
+            solidify=0.0034, side_lock=side, subdiv=0, smooth_iters=1
         )
         collar_rim = extract_bisected_shell(
-            skin, f"HighTopRim_{side}", 0.140, 0.164, 0.0098, mat_canvas,
+            skin, f"HighTopRim_{side}", 0.140, 0.164, 0.0102, mat_canvas,
             solidify=0.0028, side_lock=side, subdiv=0, smooth_iters=1
         )
         ankle_strap = extract_bisected_shell(
-            skin, f"AnkleVelcroStrap_{side}", 0.118, 0.136, 0.0110, mat_leather,
-            solidify=0.0024, side_lock=side, subdiv=0, smooth_iters=1
+            skin, f"AnkleVelcroStrap_{side}", 0.118, 0.136, 0.0114, mat_leather,
+            solidify=0.0026, side_lock=side, subdiv=0, smooth_iters=1
         )
         ankle_strap.data.materials.append(mat_trim)
         for f in ankle_strap.data.polygons:
             if (f.center.x * side) > abs(fx) + 0.020 and -0.035 < f.center.y < 0.015:
                 f.material_index = 1
-        for sp in (collar, collar_rim, ankle_strap):
+
+        # Raycast onto finished shoe vamp so tongue, laces, and heel pull-loop hug the sneaker cleanly!
+        shoe_bvh = BVHTree.FromPolygons(
+            [v.co for v in shoe.data.vertices],
+            [tuple(f.vertices) for f in shoe.data.polygons],
+        )
+        t_pt, t_nrm, _, _ = shoe_bvh.ray_cast(Vector((fx, y_min + y_span * 0.42, 0.25)), Vector((0, 0, -1)))
+        if t_pt is None:
+            t_pt = Vector((fx, y_min + y_span * 0.42, 0.085))
+        tongue = add_box(f"SneakerTongue_{side}", t_pt + Vector((0, 0.004, 0.010)), (0.030, 0.007, 0.028), mat_coat,
+                         rot=(math.radians(-38), 0, 0), bevel=0.0025, segments=2)
+        auto_uv(tongue)
+        heel_loop = add_box(f"SneakerHeelLoop_{side}", (fx, y_min - 0.001, 0.148), (0.012, 0.010, 0.022), mat_crimson,
+                            rot=(math.radians(10), 0, 0), bevel=0.002)
+        auto_uv(heel_loop)
+        heel_clip = add_box(f"SneakerHeelClip_{side}", (fx, y_min + 0.006, 0.034), (0.034, 0.012, 0.014), mat_trim,
+                            rot=(math.radians(6), 0, 0), bevel=0.003, segments=2)
+        auto_uv(heel_clip)
+        lace_objs = [tongue, heel_loop, heel_clip]
+        for lk in range(3):
+            ly = y_min + y_span * (0.48 + lk * 0.10)
+            l_pt, _, _, _ = shoe_bvh.ray_cast(Vector((fx, ly, 0.25)), Vector((0, 0, -1)))
+            if l_pt is None:
+                l_pt = Vector((fx, ly, 0.070 - lk * 0.008))
+            for tilt in (-22, 22):
+                lace = add_box(f"SneakerLace_{side}_{lk}_{tilt}", l_pt + Vector((0, 0, 0.0025)), (0.032, 0.0038, 0.0038), mat_canvas,
+                               rot=(math.radians(-20), math.radians(tilt), 0), bevel=0.0008)
+                auto_uv(lace)
+                lace_objs.append(lace)
+
+        for sp in [collar, collar_rim, ankle_strap] + lace_objs:
             transfer_weights_only(sp, skin, side_lock=side, smooth_weights=1)
             bg_parts.append(sp)
 
-        # 5c) Razor-clean bisected fingerless tactical gloves per hand
+        # 5c) Layered fingerless tactical gloves + wrist velcro strap + beveled knuckle guard
         glove = extract_bisected_shell(
             skin, f"TacticalGlove_{side}", 1.24, 1.34, 0.0024, mat_leather,
-            solidify=0.0014, side_lock=side,
+            solidify=0.0016, side_lock=side,
             x_min_plane=(-0.560 if side < 0 else 0.495),
             x_max_plane=(-0.495 if side < 0 else 0.560),
             subdiv=0, smooth_iters=1
         )
-        transfer_weights_only(glove, skin, side_lock=side, smooth_weights=1)
-        bg_parts.append(glove)
+        wrist_strap = extract_bisected_shell(
+            skin, f"GloveWristStrap_{side}", 1.24, 1.34, 0.0042, mat_coat,
+            solidify=0.0020, side_lock=side,
+            x_min_plane=(-0.514 if side < 0 else 0.494),
+            x_max_plane=(-0.494 if side < 0 else 0.514),
+            subdiv=0, smooth_iters=1
+        )
+        knuckle_guard = add_box(f"GloveKnuckle_{side}", (side * 0.542, -0.016, 1.292), (0.022, 0.010, 0.036), mat_coat,
+                                rot=(0, math.radians(-side * 12), 0), bevel=0.003)
+        auto_uv(knuckle_guard)
+        for gp in (glove, wrist_strap, knuckle_guard):
+            transfer_weights_only(gp, skin, side_lock=side, smooth_weights=1)
+            bg_parts.append(gp)
 
     boots_gloves = join_objects(bg_parts, "Vesper_BootsGloves", run_auto_uv=False)
     boots_gloves.parent = armature
     arm_bg = boots_gloves.modifiers.new("Armature", "ARMATURE")
     arm_bg.object = armature
-    bake_character_ao(boots_gloves)
+
+    # Enforce dynamic sprint/run hair clearance against final coat, hood, innerwear & skin
+    enforce_hair_clothing_clearance(zzz_hair, armature, [coat, innerwear, skin])
+
+    # Cross-object 32-ray AO bake across all character parts + body/face occluders
+    outfit_objs = [zzz_hair, innerwear, coat, skirt_rig, boots_gloves]
+    all_occluders = [skin, face_obj] + outfit_objs
+    for part in outfit_objs:
+        bake_character_ao(part, occluders=all_occluders)
 
     # Export ONLY Armature + our 5 clean sculpted ZZZ SkinnedMeshRenderers
-    outfit_objs = [zzz_hair, innerwear, coat, skirt_rig, boots_gloves]
     for o in list(bpy.data.objects):
         if o != armature and o not in outfit_objs:
             bpy.data.objects.remove(o, do_unlink=True)
@@ -1818,9 +2365,11 @@ def build_urban_props():
 
 
 def main():
+    args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     build_vesper_outfit()
-    build_rifle()
-    build_urban_props()
+    if "--vesper-only" not in args:
+        build_rifle()
+        build_urban_props()
     print("All Blender assets built cleanly.")
 
 

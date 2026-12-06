@@ -50,14 +50,14 @@ Material:
     - _BumpScale: 0
     - _CullMode: 0
     - _Cutoff: 0.32
-    - _EmissionStrength: 0.75
+    - _EmissionStrength: 0.85
     - _HitFlash: 0
     - _Metallic: 0
     - _Mode: 0
     - _OutlineWidth: 0
     - _RimPower: 3.6
     - _RimStrength: 0
-    - _ShadeSoftness: 0.18
+    - _ShadeSoftness: 0.16
     - _ShadeThreshold: -0.05
     - _Smoothness: 0.2
     - _UseFaceSDF: 0
@@ -70,7 +70,7 @@ Material:
     - _HeadForward: {r: 0, g: 0, b: 1, a: 0}
     - _HeadRight: {r: 1, g: 0, b: 0, a: 0}
     - _MidColor: {r: 1, g: 1, b: 1, a: 1}
-    - _OutlineColor: {r: 0.14, g: 0.12, b: 0.22, a: 1}
+    - _OutlineColor: {r: 0.1, g: 0.1, b: 0.16, a: 1}
     - _RimColor: {r: 1, g: 1, b: 1, a: 1}
     - _SSSColor: {r: 0.95, g: 0.41999996, b: 0.37999994, a: 1}
     - _ShadeColor: {r: 1, g: 1, b: 1, a: 1}

@@ -91,7 +91,7 @@ Shader "GirlShooter/AnimeHero"
                 if (_OutlineWidth <= 0.00001) discard;
                 fixed4 albedoSample = tex2D(_MainTex, i.uv) * _Color;
                 clip(albedoSample.a - _Cutoff);
-                half3 ink = _OutlineColor.rgb * lerp(half3(1.0, 1.0, 1.0), albedoSample.rgb, 0.55);
+                half3 ink = _OutlineColor.rgb * lerp(half3(1.0, 1.0, 1.0), albedoSample.rgb, 0.76);
                 return fixed4(ink, 1.0);
             }
             ENDCG
@@ -116,7 +116,8 @@ Shader "GirlShooter/AnimeHero"
             #include "UnityStandardUtils.cginc"
 
             sampler2D _MainTex, _BumpMap, _FaceSDFTex, _RampTex, _LightMap;
-            float4 _MainTex_ST;
+            sampler3D _HarborIrradiance;
+            float4 _MainTex_ST, _HarborFieldMin, _HarborFieldScale;
             float _Mode, _BumpScale, _ShadeThreshold, _ShadeSoftness;
             float _Metallic, _Smoothness, _AngelRingPower, _AngelRingOffset;
             float _RimPower, _RimStrength, _EmissionStrength, _Cutoff, _HitFlash;
@@ -143,7 +144,7 @@ Shader "GirlShooter/AnimeHero"
                 float3 tSpace2 : TEXCOORD4;
                 SHADOW_COORDS(5)
                 UNITY_FOG_COORDS(6)
-                half ao : TEXCOORD7;
+                half2 aoCurv : TEXCOORD7;
             };
 
             Varyings VertBase(AppData v)
@@ -158,7 +159,7 @@ Shader "GirlShooter/AnimeHero"
                 o.tSpace0 = float3(wTangent.x, wBinormal.x, wNormal.x);
                 o.tSpace1 = float3(wTangent.y, wBinormal.y, wNormal.y);
                 o.tSpace2 = float3(wTangent.z, wBinormal.z, wNormal.z);
-                o.ao = v.color.r;
+                o.aoCurv = v.color.rg;
                 TRANSFER_SHADOW(o);
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
@@ -182,11 +183,11 @@ Shader "GirlShooter/AnimeHero"
                 bool isCloth = _Mode >= 1.5 && _Mode < 2.5;
                 bool isBodySkin = _Mode >= 2.5;
 
-                // Face mode: soften cheek/nose polygon shadows for clean anime portrait clarity
+                // Face mode: gentle normal softening keeps ZZZ cheek luminance while preserving delicate 3D nose relief
                 if (isFace)
                 {
-                    half3 softN = normalize(half3(worldN.x * 0.78, worldN.y * 0.35 + 0.12, worldN.z * 0.85));
-                    worldN = normalize(lerp(worldN, softN, 0.55));
+                    half3 softN = normalize(half3(worldN.x * 0.85, worldN.y * 0.44 + 0.08, worldN.z * 0.90));
+                    worldN = normalize(lerp(worldN, softN, 0.22));
                 }
 
                 half3 V = normalize(_WorldSpaceCameraPos.xyz - i.worldPos);
@@ -195,8 +196,11 @@ Shader "GirlShooter/AnimeHero"
                 half atten = SHADOW_ATTENUATION(i);
 
                 fixed4 lightMap = tex2D(_LightMap, i.uv);
-                half creaseAO = _UseVertexAO > 0.5 ? lerp(0.54, 1.0, saturate(i.ao)) : 1.0;
-                half aoFactor = creaseAO * (_UseLightMap > 0.5 ? lerp(1.0, lightMap.r, 0.40) : 1.0);
+                half creaseAO = _UseVertexAO > 0.5 ? lerp(0.32, 1.0, saturate(i.aoCurv.x)) : 1.0;
+                half curv = _UseVertexAO > 0.5 ? saturate(i.aoCurv.y) : 0.5;
+                half ridgeEdge = smoothstep(0.54, 0.88, curv);
+                half cavityDepth = smoothstep(0.46, 0.14, curv);
+                half aoFactor = creaseAO * (_UseLightMap > 0.5 ? lerp(1.0, lightMap.r, 0.46) : 1.0);
 
                 half ndl = dot(worldN, L);
                 half ndv = saturate(dot(worldN, V));
@@ -206,7 +210,9 @@ Shader "GirlShooter/AnimeHero"
                 half shadowVis = lerp(0.32, 1.0, atten);
                 half finalLit = litRamp * shadowVis;
 
-                // HoYoverse Face SDF directionally follows HeadForward / HeadRight (eliminates jagged nose/cheek shadows)
+                half sdfVal = 1.0;
+                half sdfThresh = 0.5;
+                // HoYoverse Face SDF directionally follows HeadForward / HeadRight (crisp anime portrait shadow)
                 if (isFace && _UseFaceSDF > 0.5)
                 {
                     half2 lightXZ = length(L.xz) > 1e-4 ? normalize(L.xz) : half2(0.0, 1.0);
@@ -215,19 +221,19 @@ Shader "GirlShooter/AnimeHero"
                     half lDotF = dot(headF, lightXZ);
                     half lDotR = dot(headR, lightXZ);
                     half2 sdfUV = half2(lDotR >= 0.0 ? i.uv.x : (1.0 - i.uv.x), i.uv.y);
-                    half sdfVal = tex2D(_FaceSDFTex, sdfUV).r;
-                    half sdfThresh = 0.5 - 0.5 * lDotF;
-                    half sdfLit = smoothstep(sdfThresh - 0.055, sdfThresh + 0.055, sdfVal);
-                    finalLit = saturate(lerp(sdfLit, litRamp, 0.14)) * lerp(0.45, 1.0, atten);
-                    midRamp = smoothstep(sdfThresh - 0.18, sdfThresh + 0.04, sdfVal);
+                    sdfVal = tex2D(_FaceSDFTex, sdfUV).r;
+                    sdfThresh = 0.5 - 0.5 * lDotF;
+                    half sdfLit = smoothstep(sdfThresh - 0.045, sdfThresh + 0.045, sdfVal);
+                    finalLit = saturate(lerp(sdfLit, litRamp, 0.14)) * lerp(0.55, 1.0, atten);
+                    midRamp = smoothstep(sdfThresh - 0.16, sdfThresh + 0.04, sdfVal);
                     litRamp = sdfLit;
                 }
 
                 half3 baseCol = albedoTex.rgb * aoFactor;
                 if (isHair && facing < 0)
                 {
-                    baseCol *= 0.50;
-                    finalLit *= 0.35;
+                    baseCol = baseCol * 0.52 + half3(0.28, 0.33, 0.58) * (0.45 + 0.55 * albedoTex.r);
+                    finalLit = lerp(finalLit, 0.52, 0.30);
                 }
                 half3 cel;
                 if (_UseRampMap > 0.5)
@@ -235,13 +241,15 @@ Shader "GirlShooter/AnimeHero"
                     half rampV = (isFace || isBodySkin) ? 0.875 : (isHair ? 0.625 : ((_Metallic > 0.25 || (_UseLightMap > 0.5 && lightMap.b > 0.55)) ? 0.125 : 0.375));
                     half rampInput = isFace
                         ? saturate(finalLit * 0.92 + 0.04)
-                        : saturate(lerp(smoothstep(-0.35, 0.45, ndl), finalLit, isCloth ? 0.55 : 0.65) * aoFactor);
+                        : saturate(lerp(smoothstep(-0.35, 0.45, ndl), finalLit, isCloth ? 0.58 : 0.68) * aoFactor);
                     half3 rampCol = tex2D(_RampTex, half2(rampInput, rampV)).rgb;
                     half3 manualShade = lerp(baseCol * _ShadeColor.rgb, baseCol, finalLit);
-                    cel = lerp(manualShade, baseCol * rampCol, 0.78);
-                    if ((isFace || isBodySkin) && !isFace)
+                    cel = lerp(manualShade, baseCol * rampCol, 0.80);
+                    if (isFace || isBodySkin)
                     {
-                        half sssBand = exp(-pow((ndl - _ShadeThreshold) * 5.0, 2.0)) * 0.22;
+                        half sssBand = (isFace && _UseFaceSDF > 0.5)
+                            ? exp(-pow((sdfVal - sdfThresh) * 7.5, 2.0)) * 0.16 * lerp(0.45, 1.0, atten)
+                            : exp(-pow((ndl - _ShadeThreshold) * 5.0, 2.0)) * 0.24;
                         cel += baseCol * _SSSColor.rgb * sssBand;
                     }
                 }
@@ -261,56 +269,109 @@ Shader "GirlShooter/AnimeHero"
                     // Warm ZZZ anime skin terminator SSS band on Face & BodySkin
                     if (isFace || isBodySkin)
                     {
-                        half sssBand = exp(-pow((ndl - _ShadeThreshold) * 5.0, 2.0)) * (isFace ? 0.24 : 0.30);
+                        half sssBand = (isFace && _UseFaceSDF > 0.5)
+                            ? exp(-pow((sdfVal - sdfThresh) * 7.5, 2.0)) * 0.26 * lerp(0.45, 1.0, atten)
+                            : exp(-pow((ndl - _ShadeThreshold) * 5.0, 2.0)) * (isFace ? 0.24 : 0.30);
                         cel += baseCol * _SSSColor.rgb * sssBand;
                     }
                 }
 
-                // Daylight ZZZ ambient SH (luminous sky indirect, preserves shadow color richness)
-                half3 sh = clamp(ShadeSH9(half4(worldN, 1.0)), half3(0.12, 0.14, 0.19), half3(0.54, 0.58, 0.66));
-                half keyLuma = dot(_LightColor0.rgb, half3(0.2126, 0.7152, 0.0722));
-                half3 lightCol = clamp(lerp(keyLuma.xxx, _LightColor0.rgb, 0.62), 0.24, 1.45);
-                half3 litColor = baseCol * sh * 0.64 + cel * lightCol * (0.26 + 0.80 * finalLit);
+                // Grounded Harbor 3D baked daylight skylight occlusion + sunlit bounce + ReflectionProbe IBL
+                half harborOcc = 1.0;
+                half3 harborBounce = half3(0.0, 0.0, 0.0);
+                if (_HarborFieldScale.w > 0.5)
+                {
+                    float3 hUv = (i.worldPos + worldN * 0.40 - _HarborFieldMin.xyz) * _HarborFieldScale.xyz;
+                    half4 tr = tex3D(_HarborIrradiance, saturate(hUv));
+                    float3 bd = min(hUv, 1.0 - hUv);
+                    half hw = saturate(min(bd.x, bd.z) * 24.0) * saturate((1.0 - hUv.y) * 12.0);
+                    half cover = (1.0 - tr.a) * hw;
+                    half giWeight = isFace ? 0.25 : (isBodySkin ? 0.45 : 0.85);
+                    harborOcc = 1.0 - cover * 0.42 * giWeight;
+                    harborBounce = tr.rgb * half3(1.10, 0.96, 0.78) * (hw * aoFactor * giWeight);
+                }
 
-                // Specular: Silky Hair Angel-Ring vs Stylized PBR+MatCap Cloth/Leather/Metal
+                half roughSpec = clamp(1.0 - _Smoothness, 0.08, 0.95);
+                half3 reflDir = reflect(-V, worldN);
+                half4 envRaw = UNITY_SAMPLE_TEXCUBE_LOD(unity_SpecCube0, reflDir, roughSpec * 5.5);
+                half3 envSpec = DecodeHDR(envRaw, unity_SpecCube0_HDR);
+
+                // Daylight Harbor ambient SH modulated by 3D daylight transport (clean portrait floor on anime face)
+                half3 sh = clamp(ShadeSH9(half4(worldN, 1.0)), half3(0.12, 0.14, 0.19), half3(0.54, 0.58, 0.66)) * harborOcc;
+                if (isFace) sh = max(sh, half3(0.46, 0.43, 0.46));
+                half keyLuma = dot(_LightColor0.rgb, half3(0.2126, 0.7152, 0.0722));
+                half3 lightCol = clamp(lerp(keyLuma.xxx, _LightColor0.rgb, 0.68), 0.24, 1.45);
+                half physWrap = saturate(ndl * 0.5 + 0.5) * shadowVis;
+                half mixLit = lerp(finalLit, physWrap, 0.24);
+                half3 litColor = isFace
+                    ? (baseCol * sh * 0.64 + cel * lightCol * (0.36 + 0.70 * finalLit) + harborBounce * baseCol * 0.45)
+                    : (isHair
+                        ? (baseCol * sh * 0.58 + cel * lightCol * (0.24 + 0.82 * finalLit) + harborBounce * baseCol * 0.55)
+                        : (baseCol * sh * 0.50 + cel * lightCol * (0.22 + 0.88 * mixLit) + harborBounce * baseCol * 0.55));
+
+                // Specular: Silky Kajiya-Kay+IBL Hair vs Physical GGX+EnvProbe Cloth/Leather/Metal vs Soft Skin Sheen
                 if (isHair)
                 {
                     half3 tangentUp = normalize(half3(i.tSpace0.y, i.tSpace1.y, i.tSpace2.y));
-                    half shift = sin(i.uv.x * 46.0) * 0.065 + _AngelRingOffset;
-                    half3 shiftedH = normalize(H + tangentUp * shift);
+                    half strandShift = sin(i.uv.x * 110.0) * 0.045 + sin(i.uv.x * 260.0) * 0.020 + _AngelRingOffset;
+                    half3 shiftedH = normalize(H + tangentUp * strandShift);
                     half ndhHair = saturate(dot(worldN, shiftedH));
-                    half ringMain = pow(ndhHair, _AngelRingPower) * 0.48;
-                    half ringSec = pow(saturate(dot(worldN, normalize(H - tangentUp * 0.14))), _AngelRingPower * 2.2) * 0.24;
-                    litColor += (ringMain + ringSec) * _SpecularColor.rgb * (0.42 + 0.58 * finalLit) * aoFactor;
+                    half ringMain = smoothstep(0.74, 0.90, pow(ndhHair, _AngelRingPower)) * 0.46;
+                    half3 shiftedH2 = normalize(H - tangentUp * (0.14 - strandShift * 0.35));
+                    half ringSec = smoothstep(0.68, 0.88, pow(saturate(dot(worldN, shiftedH2)), _AngelRingPower * 1.45)) * 0.18;
+                    half fresHair = pow(1.0 - ndv, 3.2);
+                    litColor += (ringMain * _SpecularColor.rgb + ringSec * half3(0.68, 0.84, 1.0)) * (0.45 + 0.55 * finalLit) * aoFactor;
+                    litColor += envSpec * fresHair * 0.14 * aoFactor;
+                    litColor += ridgeEdge * 0.018 * _SpecularColor.rgb * (0.4 + 0.6 * finalLit);
                 }
                 else if (isCloth)
                 {
                     half ndh = saturate(dot(worldN, H));
-                    half specMask = _UseLightMap > 0.5 ? (0.65 + 0.70 * lightMap.g) : 1.0;
-                    half specPow = exp2(9.5 * _Smoothness + 1.5);
+                    half specMask = _UseLightMap > 0.5 ? (0.60 + 0.80 * lightMap.g) : 1.0;
+                    half rough = roughSpec;
+                    half a2 = rough * rough * rough * rough;
+                    half denom = ndh * ndh * (a2 - 1.0) + 1.0;
+                    half ggx = min(6.0, a2 / (3.14159 * denom * denom + 1e-4));
                     half fresSpec = lerp(0.05, 1.0, pow(1.0 - ndv, 4.5));
-                    half spec = pow(ndh, specPow) * (_Smoothness * 0.72 + 0.12) * lerp(0.50, 1.0, fresSpec) * specMask;
-                    half sheen = pow(1.0 - ndv, 3.0) * (1.0 - _Metallic) * 0.065;
-                    half3 specTint = lerp(_SpecularColor.rgb * 0.55, baseCol, _Metallic);
+                    half spec = ggx * (_Smoothness * 0.42 + 0.06) * lerp(0.45, 1.0, fresSpec) * specMask;
+                    half sheen = pow(1.0 - ndv, 3.0) * (1.0 - _Metallic) * lerp(0.075, 0.030, _Smoothness);
+                    half3 specTint = lerp(_SpecularColor.rgb * 0.62, baseCol, _Metallic);
 
-                    // Stylized view-space sky/ground MatCap sheen for metallic buckles & trim
+                    // Real ReflectionProbe IBL blended with subtle stylized MatCap for brushed titanium & coated PU leather
                     half3 viewN = mul((float3x3)UNITY_MATRIX_V, worldN);
-                    half matGrad = smoothstep(-0.35, 0.75, viewN.y);
-                    half3 matCap = lerp(half3(0.28, 0.34, 0.46), half3(0.92, 0.96, 1.02), matGrad);
-                    half specPeak = pow(saturate(dot(reflect(-V, worldN), L)), 14.0) * 0.65;
+                    half matBand = smoothstep(-0.32, 0.18, viewN.y) * 0.55 + smoothstep(0.42, 0.78, viewN.y) * 0.45;
+                    half3 matCap = lerp(half3(0.22, 0.27, 0.38), half3(0.96, 0.98, 1.04), matBand);
+                    half3 envHybrid = lerp(matCap, envSpec, 0.75);
+                    half specPeak = pow(saturate(dot(reflDir, L)), 24.0) * 0.70;
 
                     half metalEff = saturate(_Metallic + (_UseLightMap > 0.5 ? lightMap.b * 0.22 : 0.0));
-                    litColor = lerp(litColor, litColor * 0.42 + matCap * baseCol * (0.68 + specPeak), metalEff * 0.75)
-                        + spec * specTint * lightCol * (0.32 + 0.68 * shadowVis)
+                    half leatherCoat = saturate((_Smoothness - 0.55) * 2.2) * (1.0 - metalEff);
+                    litColor = lerp(litColor, litColor * 0.34 + envHybrid * baseCol * (0.78 + specPeak), metalEff * 0.82);
+                    litColor += envSpec * fresSpec * (0.12 * (1.0 - metalEff) + 0.18 * leatherCoat) * aoFactor;
+                    litColor += spec * specTint * lightCol * (0.32 + 0.68 * shadowVis)
                         + sheen * _RimColor.rgb * (0.35 + 0.65 * shadowVis);
+
+                    // Subtle physical crease depth & tactile edge catch
+                    litColor *= lerp(1.0, 0.85, cavityDepth * 0.65);
+                    litColor += ridgeEdge * 0.020 * lightCol * finalLit;
+
+                    // Subtle cubemap-tinted nylon sheen on matte-knit compression legwear & turtleneck
+                    half knitMask = step(0.38, _Smoothness) * step(_Smoothness, 0.52) * step(_Metallic, 0.15);
+                    litColor += knitMask * pow(1.0 - ndv, 2.4) * (0.025 + 0.035 * finalLit) * lerp(half3(0.78, 0.84, 0.94), envSpec, 0.45);
+                }
+                else if (isFace || isBodySkin)
+                {
+                    half ndhSkin = saturate(dot(worldN, H));
+                    half skinSpec = pow(ndhSkin, isFace ? 28.0 : 22.0) * (isFace ? 0.045 : 0.075) * finalLit;
+                    litColor += skinSpec * half3(1.0, 0.94, 0.90);
                 }
 
-                // ZZZ Dual Directional Rim Light (crisp warm sunlit key rim + cool sky silhouette fill)
-                half crispRim = smoothstep(0.30, 0.82, pow(1.0 - ndv, _RimPower));
+                // Crisp natural Fresnel rim light (subtle silhouette accent without plastic halo)
+                half crispRim = smoothstep(0.44, 0.90, pow(1.0 - ndv, _RimPower));
                 half sunRimMask = saturate(ndl * 0.70 + 0.42) * lerp(0.35, 1.0, atten);
-                half backRimMask = saturate(-ndl * 0.50 + 0.50) * 0.28;
-                half3 warmRimCol = lerp(_RimColor.rgb, half3(1.0, 0.90, 0.72), 0.65);
-                half3 coolFillRimCol = half3(0.54, 0.80, 1.00);
+                half backRimMask = saturate(-ndl * 0.50 + 0.50) * 0.22;
+                half3 warmRimCol = lerp(_RimColor.rgb, half3(1.0, 0.92, 0.80), 0.55);
+                half3 coolFillRimCol = half3(0.58, 0.78, 0.96);
                 litColor += crispRim * _RimStrength * (warmRimCol * sunRimMask + coolFillRimCol * backRimMask);
 
                 // Emissive tech lines + combat hit flash

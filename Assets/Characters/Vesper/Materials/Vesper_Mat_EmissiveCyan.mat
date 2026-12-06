@@ -57,7 +57,7 @@ Material:
     - _OutlineWidth: 0
     - _RimPower: 3.6
     - _RimStrength: 0.5
-    - _ShadeSoftness: 0.09
+    - _ShadeSoftness: 0.15
     - _ShadeThreshold: 0.05
     - _Smoothness: 0.78
     - _UseFaceSDF: 0
@@ -70,7 +70,7 @@ Material:
     - _HeadForward: {r: 0, g: 0, b: 1, a: 0}
     - _HeadRight: {r: 1, g: 0, b: 0, a: 0}
     - _MidColor: {r: 0.7144, g: 0.7732, b: 0.8404, a: 1}
-    - _OutlineColor: {r: 0.14, g: 0.12, b: 0.22, a: 1}
+    - _OutlineColor: {r: 0.1, g: 0.1, b: 0.16, a: 1}
     - _RimColor: {r: 1, g: 0.91, b: 0.76, a: 1}
     - _SSSColor: {r: 0.95, g: 0.41999996, b: 0.37999994, a: 1}
     - _ShadeColor: {r: 0.32, g: 0.46, b: 0.62, a: 1}

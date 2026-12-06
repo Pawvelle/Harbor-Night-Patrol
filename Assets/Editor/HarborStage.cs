@@ -178,13 +178,14 @@ public static partial class HarborStage
             AssetDatabase.LoadAssetAtPath<Texture2D>(Art + "Pier04/Boot contact.png"));
 
         HideShinoOriginalUniform(rig);
+        SculptMatureVesperFace(rig);
         AttachVesperBlenderOutfit(rig);
         ApplyVesperAnimeHeroSurfaces(rig);
 
-        // Sleek 8-head Onee-san proportions (~1.71m height)
+        // Sleek 8-head ZZZ anime proportions (~1.71m height)
         fighter.transform.localScale = Vector3.one * 1.07f;
         var headBone = rig.GetBoneTransform(HumanBodyBones.Head);
-        if (headBone != null) headBone.localScale = Vector3.one * 0.93f;
+        if (headBone != null) headBone.localScale = Vector3.one * 0.94f;
         var vrm = fighter.GetComponent<UniVRM10.Vrm10Instance>();
         if (vrm != null && headBone != null)
         {
@@ -282,8 +283,7 @@ public static partial class HarborStage
                                + toRoot.MultiplyPoint3x4(verts[tris[i + 1]])
                                + toRoot.MultiplyPoint3x4(verts[tris[i + 2]])) / 3f;
                     bool inCoveredSleeve = p.y > 1.15f && Mathf.Abs(p.x) > 0.145f && Mathf.Abs(p.x) < 0.375f;
-                    bool inCoveredTorso = p.y > 0.76f && p.y < 1.33f && Mathf.Abs(p.x) < 0.168f
-                        && !(p.z > 0.025f && p.y > 1.24f && Mathf.Abs(p.x) < 0.055f);
+                    bool inCoveredTorso = p.y > 0.76f && p.y < 1.245f && Mathf.Abs(p.x) < 0.168f;
                     bool inBoot = p.y < 0.155f;
                     bool inBackScalp = p.y > 1.435f && p.z < 0.025f;
                     if (!inCoveredSleeve && !inCoveredTorso && !inBoot && !inBackScalp)
@@ -299,6 +299,212 @@ public static partial class HarborStage
             AssetDatabase.CreateAsset(mesh, VesperRoot + "Vesper_BodySkin.asset");
             renderer.sharedMesh = mesh;
         }
+    }
+
+    static float SmoothStep01(float e0, float e1, float x)
+    {
+        float t = Mathf.Clamp01((x - e0) / (e1 - e0));
+        return t * t * (3f - 2f * t);
+    }
+
+    static void SculptMatureVesperFace(Animator rig)
+    {
+        SkinnedMeshRenderer faceSmr = null;
+        foreach (var smr in rig.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            if (smr.sharedMesh != null && smr.sharedMesh.blendShapeCount > 0
+                && (smr.name == "Face" || Array.Exists(smr.sharedMaterials, m => m != null && m.name.Contains("Face_00_SKIN"))))
+            {
+                faceSmr = smr;
+                break;
+            }
+        }
+        if (faceSmr == null) return;
+
+        var srcMesh = faceSmr.sharedMesh;
+        var mesh = Object.Instantiate(srcMesh);
+        mesh.name = "Vesper_MatureFace";
+
+        int vCount = mesh.vertexCount;
+        var irisMask = new bool[vCount];
+        var mouthMask = new bool[vCount];
+        var browMask = new bool[vCount];
+        var skinMask = new bool[vCount];
+        var mats = faceSmr.sharedMaterials;
+        for (int s = 0; s < mesh.subMeshCount && s < mats.Length; s++)
+        {
+            if (mats[s] == null) continue;
+            string mn = mats[s].name;
+            bool isIris = mn.Contains("EyeIris") || mn.Contains("EyeHighlight");
+            bool isMouth = mn.Contains("FaceMouth");
+            bool isBrow = mn.Contains("FaceBrow");
+            bool isSkin = mn.Contains("Face_00_SKIN");
+            if (!isIris && !isMouth && !isBrow && !isSkin) continue;
+            var tris = mesh.GetTriangles(s);
+            for (int t = 0; t < tris.Length; t++)
+            {
+                int vi = tris[t];
+                if (isIris) irisMask[vi] = true;
+                if (isMouth) mouthMask[vi] = true;
+                if (isBrow) browMask[vi] = true;
+                if (isSkin) skinMask[vi] = true;
+            }
+        }
+
+        Matrix4x4 toRoot = rig.transform.worldToLocalMatrix * faceSmr.transform.localToWorldMatrix;
+        Matrix4x4 fromRoot = toRoot.inverse;
+
+        Vector3 WarpMaturePoint(Vector3 localPos, bool isIris, bool isMouth, bool isBrow)
+        {
+            Vector3 p = toRoot.MultiplyPoint3x4(localPos);
+
+            // Watertight neck lock: zero movement on back/neck seam (Z < 0.022)
+            float frontMask = SmoothStep01(0.022f, 0.056f, p.z);
+
+            // A) Big, expressive, softly almond-oval ZZZ anime eyes (not squinty slits!)
+            float eyeZone = SmoothStep01(0.036f, 0.068f, p.z)
+                * SmoothStep01(0.014f, 0.026f, Mathf.Abs(p.x))
+                * (1f - SmoothStep01(0.088f, 0.104f, Mathf.Abs(p.x)))
+                * Mathf.Exp(-Mathf.Pow((p.y - 1.477f) / 0.028f, 2f));
+            float dy = p.y - 1.477f;
+            if (dy > 0f)
+                p.y -= dy * 0.13f * eyeZone;
+            else
+                p.y -= dy * 0.07f * eyeZone;
+
+            float outerT = SmoothStep01(0.042f, 0.082f, Mathf.Abs(p.x)) * eyeZone;
+            p.y += 0.0022f * outerT;
+            p.x += Mathf.Sign(p.x) * 0.0018f * outerT;
+
+            // Minimal eye elevation so mid-face stays compact and youthful
+            float upperMidMask = SmoothStep01(0.036f, 0.066f, p.z)
+                * SmoothStep01(1.448f, 1.470f, p.y)
+                * (1f - SmoothStep01(1.525f, 1.565f, p.y));
+            p.y += 0.0015f * upperMidMask;
+
+            // B) Calm, soft, gently curved eyebrows
+            if (isBrow)
+            {
+                float browOuter = SmoothStep01(0.028f, 0.070f, Mathf.Abs(p.x));
+                p.y += Mathf.Lerp(0.0012f, 0.0020f, browOuter);
+            }
+
+            // C) Cute refined anime nose (defined delicate bridge & tip relief for crisp 3/4 & front read)
+            float noseMask = SmoothStep01(0.085f, 0.104f, p.z)
+                * (1f - SmoothStep01(0.006f, 0.022f, Mathf.Abs(p.x)))
+                * SmoothStep01(1.428f, 1.442f, p.y)
+                * (1f - SmoothStep01(1.475f, 1.495f, p.y));
+            p.x *= Mathf.Lerp(1f, 0.91f, noseMask);
+            p.y += 0.0005f * noseMask;
+            p.z += 0.0020f * noseMask;
+
+            // D) Soft youthful anime cheeks & softly rounded delicate chin (NO pointy cone!)
+            float cheekMask = frontMask * SmoothStep01(1.380f, 1.415f, p.y) * (1f - SmoothStep01(1.468f, 1.515f, p.y));
+            p.x *= Mathf.Lerp(1f, 0.975f, cheekMask);
+
+            // Softly lift & round the very bottom chin tip so it is cute & delicate
+            float chinTipMask = SmoothStep01(0.040f, 0.070f, p.z) * (1f - SmoothStep01(1.388f, 1.404f, p.y));
+            p.y += 0.0028f * chinTipMask;
+            if (p.y < 1.398f && Mathf.Abs(p.x) < 0.028f)
+                p.x *= Mathf.Lerp(1.06f, 1.0f, SmoothStep01(1.384f, 1.398f, p.y));
+
+            if (isMouth)
+            {
+                p.x *= 1.03f;
+                p.y += 0.0022f;
+            }
+
+            // E) Large soulful ZZZ anime iris proportions
+            if (isIris)
+            {
+                float cx = Mathf.Sign(p.x) * 0.0418f;
+                float cy = 1.479f;
+                p.x = cx + (p.x - cx) * 0.95f;
+                p.y = cy + (p.y - cy) * 0.94f + 0.0008f;
+            }
+
+            return fromRoot.MultiplyPoint3x4(p);
+        }
+
+        var origVerts = srcMesh.vertices;
+        var warpedBase = new Vector3[vCount];
+        for (int i = 0; i < vCount; i++)
+            warpedBase[i] = WarpMaturePoint(origVerts[i], irisMask[i], mouthMask[i], browMask[i]);
+
+        // Rebuild all blendshapes on the warped mature geometry
+        int shapeCount = srcMesh.blendShapeCount;
+        var shapeNames = new string[shapeCount];
+        var frameWeights = new List<float>[shapeCount];
+        var frameVerts = new List<Vector3[]>[shapeCount];
+        var frameNorms = new List<Vector3[]>[shapeCount];
+        var frameTangs = new List<Vector3[]>[shapeCount];
+
+        for (int s = 0; s < shapeCount; s++)
+        {
+            shapeNames[s] = srcMesh.GetBlendShapeName(s);
+            int fCount = srcMesh.GetBlendShapeFrameCount(s);
+            frameWeights[s] = new List<float>(fCount);
+            frameVerts[s] = new List<Vector3[]>(fCount);
+            frameNorms[s] = new List<Vector3[]>(fCount);
+            frameTangs[s] = new List<Vector3[]>(fCount);
+
+            for (int f = 0; f < fCount; f++)
+            {
+                var dv = new Vector3[vCount];
+                var dn = new Vector3[vCount];
+                var dt = new Vector3[vCount];
+                srcMesh.GetBlendShapeFrameVertices(s, f, dv, dn, dt);
+                var newDv = new Vector3[vCount];
+                for (int i = 0; i < vCount; i++)
+                {
+                    if (dv[i].sqrMagnitude > 1e-10f)
+                        newDv[i] = WarpMaturePoint(origVerts[i] + dv[i], irisMask[i], mouthMask[i], browMask[i]) - warpedBase[i];
+                }
+                frameWeights[s].Add(srcMesh.GetBlendShapeFrameWeight(s, f));
+                frameVerts[s].Add(newDv);
+                frameNorms[s].Add(dn);
+                frameTangs[s].Add(dt);
+            }
+        }
+
+        mesh.vertices = warpedBase;
+        mesh.ClearBlendShapes();
+        for (int s = 0; s < shapeCount; s++)
+            for (int f = 0; f < frameWeights[s].Count; f++)
+                mesh.AddBlendShapeFrame(shapeNames[s], frameWeights[s][f], frameVerts[s][f], frameNorms[s][f], frameTangs[s][f]);
+
+        mesh.RecalculateNormals();
+
+        // Bake HoYoverse / ZZZ smooth spherical anime face normals onto Face_00_SKIN
+        // while preserving partial geometric relief right at the cute nose tip so 3D nose shadows/highlights read cleanly
+        var norms = mesh.normals;
+        Vector3 headEllipsoidCenter = new Vector3(0f, 1.485f, 0.010f);
+        for (int i = 0; i < vCount; i++)
+        {
+            if (!skinMask[i]) continue;
+            Vector3 rp = toRoot.MultiplyPoint3x4(warpedBase[i]);
+            Vector3 d = rp - headEllipsoidCenter;
+            Vector3 sphereN = new Vector3(d.x, d.y / 1.18f, d.z / 0.96f).normalized;
+            Vector3 localSphereN = fromRoot.MultiplyVector(sphereN).normalized;
+            float noseNrmMask = SmoothStep01(0.088f, 0.105f, rp.z)
+                * (1f - SmoothStep01(0.005f, 0.016f, Mathf.Abs(rp.x)))
+                * SmoothStep01(1.430f, 1.442f, rp.y)
+                * (1f - SmoothStep01(1.466f, 1.482f, rp.y));
+            float blend = Mathf.Lerp(0.35f, 0.80f, SmoothStep01(0.015f, 0.045f, rp.z));
+            blend = Mathf.Lerp(blend, 0.38f, noseNrmMask);
+            norms[i] = Vector3.Slerp(norms[i], localSphereN, blend).normalized;
+        }
+        mesh.normals = norms;
+
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+
+        const string maturePath = VesperRoot + "Vesper_MatureFace.asset";
+        if (AssetDatabase.LoadAssetAtPath<Mesh>(maturePath) != null)
+            AssetDatabase.DeleteAsset(maturePath);
+        AssetDatabase.CreateAsset(mesh, maturePath);
+        faceSmr.sharedMesh = mesh;
+        Debug.Log("Sculpted mature ZZZ Vesper face mesh with " + shapeCount + " preserved blendshapes.");
     }
 
     static void AttachVesperBlenderOutfit(Animator rig)
@@ -397,8 +603,12 @@ public static partial class HarborStage
 
         var heroShader = Shader.Find("GirlShooter/AnimeHero");
         var faceTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Face.png");
+        var faceEyelineTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_FaceEyeline.png");
+        var faceEyelashTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_FaceEyelash.png");
+        var faceBrowTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_FaceBrow.png");
         var irisTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_EyeIris.png");
         var hairTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Hair.png");
+        var hairInnerTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Hair_Inner.png");
         var hairNrm = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Characters/Shino/Shino.Textures/F00_000_Hair_00_nml.normal.png");
         var hairNrmImp = AssetImporter.GetAtPath("Assets/Characters/Shino/Shino.Textures/F00_000_Hair_00_nml.normal.png") as TextureImporter;
         if (hairNrmImp != null && hairNrmImp.textureType != TextureImporterType.NormalMap)
@@ -409,8 +619,10 @@ public static partial class HarborStage
         }
         var bodyTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Body.png");
         var fabricTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Outfit_Albedo.png");
+        var graphicTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Graphic_Patch.png");
         var sneakerTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Sneaker.png");
         var fabricNrm = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Outfit_Normal.png");
+        var leatherNrm = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Leather_Normal.png");
         var lightMapTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Outfit_LightMap.png");
         var faceSdfTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_FaceSDF.png");
         var rampTex = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_ToonRamp.png");
@@ -421,6 +633,13 @@ public static partial class HarborStage
             nrmImp.textureType = TextureImporterType.NormalMap;
             nrmImp.SaveAndReimport();
             fabricNrm = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Outfit_Normal.png");
+        }
+        var lthImp = AssetImporter.GetAtPath(VesperRoot + "Textures/Vesper_Leather_Normal.png") as TextureImporter;
+        if (lthImp != null && lthImp.textureType != TextureImporterType.NormalMap)
+        {
+            lthImp.textureType = TextureImporterType.NormalMap;
+            lthImp.SaveAndReimport();
+            leatherNrm = AssetDatabase.LoadAssetAtPath<Texture2D>(VesperRoot + "Textures/Vesper_Leather_Normal.png");
         }
         var sdfImp = AssetImporter.GetAtPath(VesperRoot + "Textures/Vesper_FaceSDF.png") as TextureImporter;
         if (sdfImp != null && (sdfImp.sRGBTexture || sdfImp.wrapMode != TextureWrapMode.Clamp))
@@ -465,19 +684,19 @@ public static partial class HarborStage
             mat.SetTexture("_BumpMap", bump);
             bool tiledCloth = mainTex != null && mainTex.name.Contains("Vesper_Outfit_Albedo");
             mat.mainTextureScale = tiledCloth ? new Vector2(6f, 6f) : Vector2.one;
-            mat.SetFloat("_BumpScale", bump != null ? (tiledCloth ? 0.18f : 0.45f) : 0f);
+            mat.SetFloat("_BumpScale", bump != null ? (tiledCloth ? 0.40f : 0.45f) : 0f);
             mat.SetColor("_Color", baseCol);
             mat.SetColor("_ShadeColor", shadeCol);
             mat.SetColor("_MidColor", Color.Lerp(shadeCol, Color.white, 0.58f));
             mat.SetFloat("_ShadeThreshold", mode == 0 ? -0.05f : 0.05f);
-            mat.SetFloat("_ShadeSoftness", mode == 0 ? 0.18f : 0.09f);
+            mat.SetFloat("_ShadeSoftness", mode == 0 ? 0.16f : 0.15f);
             mat.SetFloat("_Smoothness", smooth);
             mat.SetFloat("_Metallic", metal);
             mat.SetColor("_SpecularColor", new Color(1.0f, 0.96f, 0.88f));
             mat.SetColor("_RimColor", rimCol);
             mat.SetFloat("_RimPower", mode == 1 ? 3.2f : 3.6f);
             mat.SetFloat("_RimStrength", rimStr);
-            mat.SetColor("_OutlineColor", new Color(0.14f, 0.12f, 0.22f, 1f));
+            mat.SetColor("_OutlineColor", new Color(0.10f, 0.10f, 0.16f, 1f));
             mat.SetFloat("_OutlineWidth", outlineW);
             mat.SetFloat("_Cutoff", cutoff);
             mat.SetFloat("_CullMode", cull);
@@ -511,98 +730,140 @@ public static partial class HarborStage
 
                 if (n.Contains("Face_00_SKIN"))
                 {
-                    slots[i] = MakeHeroMat("Vesper_Face", 0, faceTex, src.GetTexture("_BumpMap"),
-                        new Color(1.00f, 0.95f, 0.93f), new Color(0.78f, 0.66f, 0.74f), 0.14f, 0f, 0.45f, rimSun, 0.0004f, 0.4f,
+                    slots[i] = MakeHeroMat("Vesper_Face", 0, faceTex, null,
+                        new Color(1.00f, 0.97f, 0.95f), new Color(0.86f, 0.72f, 0.74f), 0.14f, 0f, 0.28f, rimSun, 0.00038f, 0.4f,
                         2f, default, 0f, useRamp: true, useLightMap: false, useVertexAO: false, useFaceSdf: true);
+                    slots[i].SetColor("_OutlineColor", new Color(0.34f, 0.19f, 0.21f, 1f));
                 }
                 else if (n.Contains("Body_00_SKIN"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Body", 3, bodyTex, src.GetTexture("_BumpMap"),
-                        new Color(0.98f, 0.93f, 0.91f), new Color(0.76f, 0.64f, 0.72f), 0.38f, 0f, 0.68f, rimSun, 0.0007f, 0.4f,
+                        new Color(0.99f, 0.95f, 0.93f), new Color(0.80f, 0.66f, 0.70f), 0.40f, 0f, 0.34f, rimSun, 0.00036f, 0.4f,
                         2f, default, 0f, useRamp: true, useLightMap: false, useVertexAO: false);
                 }
                 else if (n.Contains("EyeIris"))
                 {
                     slots[i] = MakeHeroMat("Vesper_EyeIris", 0, irisTex, null,
-                        Color.white, new Color(0.84f, 0.80f, 0.90f), 0.78f, 0f, 0.14f, Color.white, 0f, 0.35f, 2f,
-                        new Color(0.62f, 0.34f, 0.08f), 0.22f, useRamp: false, useLightMap: false, useVertexAO: false);
+                        Color.white, new Color(0.88f, 0.84f, 0.92f), 0.82f, 0f, 0.14f, Color.white, 0f, 0.35f, 2f,
+                        new Color(0.65f, 0.30f, 0.04f), 0.12f, useRamp: false, useLightMap: false, useVertexAO: false);
                 }
                 else if (n.Contains("EyeHighlight") || n.Contains("EyeExtra"))
                 {
                     slots[i] = MakeHeroMat("Vesper_" + n, 0, src.mainTexture, null,
                         Color.white, Color.white, 0.2f, 0f, 0f, Color.white, 0f, 0.32f, 0f,
-                        Color.white, 0.75f, useRamp: false, useLightMap: false, useVertexAO: false);
+                        Color.white, 0.85f, useRamp: false, useLightMap: false, useVertexAO: false);
                 }
                 else if (n.Contains("EyeWhite"))
                 {
                     slots[i] = MakeHeroMat("Vesper_EyeWhite", 0, src.mainTexture, null,
-                        new Color(0.96f, 0.96f, 0.99f), new Color(0.78f, 0.80f, 0.88f), 0.2f, 0f, 0f, Color.white, 0f, 0.2f,
+                        new Color(0.97f, 0.97f, 0.99f), new Color(0.78f, 0.80f, 0.88f), 0.2f, 0f, 0f, Color.white, 0f, 0.2f,
                         2f, default, 0f, useRamp: false, useLightMap: false, useVertexAO: false);
                 }
-                else if (n.Contains("FaceBrow") || n.Contains("FaceEyeline") || n.Contains("FaceEyelash") || n.Contains("FaceMouth"))
+                else if (n.Contains("FaceBrow"))
+                {
+                    slots[i] = MakeHeroMat("Vesper_" + n, 0, faceBrowTex != null ? faceBrowTex : src.mainTexture, null,
+                        Color.white, new Color(0.18f, 0.22f, 0.36f), 0.1f, 0f, 0f, Color.white, 0f, 0.24f, 0f,
+                        default, 0f, useRamp: false, useLightMap: false, useVertexAO: false);
+                }
+                else if (n.Contains("FaceEyeline"))
+                {
+                    slots[i] = MakeHeroMat("Vesper_" + n, 0, faceEyelineTex != null ? faceEyelineTex : src.mainTexture, null,
+                        Color.white, new Color(0.24f, 0.20f, 0.32f), 0.1f, 0f, 0f, Color.white, 0f, 0.24f, 0f,
+                        default, 0f, useRamp: false, useLightMap: false, useVertexAO: false);
+                }
+                else if (n.Contains("FaceEyelash"))
+                {
+                    slots[i] = MakeHeroMat("Vesper_" + n, 0, faceEyelashTex != null ? faceEyelashTex : src.mainTexture, null,
+                        Color.white, new Color(0.24f, 0.20f, 0.32f), 0.1f, 0f, 0f, Color.white, 0f, 0.24f, 0f,
+                        default, 0f, useRamp: false, useLightMap: false, useVertexAO: false);
+                }
+                else if (n.Contains("FaceMouth"))
                 {
                     slots[i] = MakeHeroMat("Vesper_" + n, 0, src.mainTexture, null,
                         src.HasProperty("_Color") ? src.color : Color.white,
-                        new Color(0.62f, 0.56f, 0.64f), 0.1f, 0f, 0f, Color.white, 0f, 0.32f, 0f,
+                        new Color(0.42f, 0.38f, 0.48f), 0.1f, 0f, 0f, Color.white, 0f, 0.32f, 0f,
                         default, 0f, useRamp: false, useLightMap: false, useVertexAO: false);
+                }
+                else if (n.Contains("Mat_VesperHairInner"))
+                {
+                    slots[i] = MakeHeroMat("Vesper_Hair_Inner", 1, hairInnerTex != null ? hairInnerTex : hairTex, hairNrm,
+                        new Color(0.96f, 0.98f, 1.00f), new Color(0.34f, 0.40f, 0.56f), 0.70f, 0.02f, 0.28f, rimSun, 0.00016f, 0.28f, 0f,
+                        default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
+                    slots[i].SetFloat("_BumpScale", hairNrm != null ? 0.36f : 0f);
+                    slots[i].SetFloat("_AngelRingPower", 26.0f);
+                    slots[i].SetFloat("_AngelRingOffset", 0.08f);
+                    slots[i].SetColor("_SpecularColor", new Color(0.84f, 0.92f, 1.0f));
+                    slots[i].SetColor("_OutlineColor", new Color(0.18f, 0.22f, 0.40f, 1f));
                 }
                 else if (n.Contains("Mat_VesperHair") || n.Contains("HAIR") || n.Contains("HairBack"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Hair", 1, hairTex, hairNrm,
-                        new Color(0.96f, 0.98f, 1.00f), new Color(0.20f, 0.25f, 0.46f), 0.76f, 0.02f, 0.42f, rimSun, 0.00012f, 0.28f, 0f,
+                        new Color(0.96f, 0.98f, 1.00f), new Color(0.14f, 0.17f, 0.28f), 0.76f, 0.02f, 0.30f, rimSun, 0.00018f, 0.28f, 0f,
                         default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
-                    slots[i].SetFloat("_BumpScale", hairNrm != null ? 0.30f : 0f);
-                    slots[i].SetColor("_SpecularColor", new Color(0.84f, 0.94f, 1.0f));
-                    slots[i].SetColor("_OutlineColor", new Color(0.08f, 0.10f, 0.18f, 1f));
+                    slots[i].SetFloat("_BumpScale", hairNrm != null ? 0.42f : 0f);
+                    slots[i].SetFloat("_AngelRingPower", 24.0f);
+                    slots[i].SetFloat("_AngelRingOffset", 0.10f);
+                    slots[i].SetColor("_SpecularColor", new Color(0.76f, 0.88f, 1.0f));
+                    slots[i].SetColor("_OutlineColor", new Color(0.06f, 0.08f, 0.15f, 1f));
                 }
                 else if (n.Contains("Mat_Bodysuit"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Mat_Bodysuit", 2, fabricTex, fabricNrm,
-                        new Color(0.11f, 0.13f, 0.18f), new Color(0.24f, 0.30f, 0.44f), 0.46f, 0.08f, 0.58f, rimSun, 0.0008f, 0.1f, 0f,
+                        new Color(0.13f, 0.14f, 0.175f), new Color(0.22f, 0.26f, 0.38f), 0.42f, 0.06f, 0.28f, rimSun, 0.00036f, 0.1f, 0f,
                         default, 0f, useRamp: true, useLightMap: true, useVertexAO: true);
                 }
                 else if (n.Contains("Mat_FieldCanvas"))
                 {
                     slots[i] = MakeHeroMat("Vesper_FieldCanvas", 2, fabricTex, fabricNrm,
-                        new Color(0.93f, 0.92f, 0.89f), new Color(0.58f, 0.62f, 0.74f), 0.28f, 0.02f, 0.45f, rimSun, 0.0008f, 0.35f, 2f,
+                        new Color(0.91f, 0.895f, 0.865f), new Color(0.54f, 0.59f, 0.72f), 0.24f, 0.02f, 0.26f, rimSun, 0.00042f, 0.35f, 2f,
                         default, 0f, useRamp: true, useLightMap: true, useVertexAO: true);
+                }
+                else if (n.Contains("Mat_VesperGraphic"))
+                {
+                    slots[i] = MakeHeroMat("Vesper_Mat_Graphic", 2, graphicTex, fabricNrm,
+                        Color.white, new Color(0.54f, 0.59f, 0.72f), 0.30f, 0.04f, 0.26f, rimSun, 0.00036f, 0.1f, 2f,
+                        default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
+                    slots[i].SetFloat("_BumpScale", fabricNrm != null ? 0.16f : 0f);
+                    slots[i].mainTextureScale = Vector2.one;
                 }
                 else if (n.Contains("Mat_CoatOuter"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Mat_CoatOuter", 2, fabricTex, fabricNrm,
-                        new Color(0.16f, 0.20f, 0.27f), new Color(0.24f, 0.30f, 0.42f), 0.36f, 0.04f, 0.54f, rimSun, 0.0008f, 0.1f, 0f,
+                        new Color(0.17f, 0.195f, 0.255f), new Color(0.20f, 0.25f, 0.36f), 0.30f, 0.05f, 0.30f, rimSun, 0.00042f, 0.1f, 0f,
                         default, 0f, useRamp: true, useLightMap: true, useVertexAO: true);
                 }
                 else if (n.Contains("Mat_CoatTrim"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Mat_CoatTrim", 2, Texture2D.whiteTexture, null,
-                        new Color(0.88f, 0.92f, 0.96f), new Color(0.48f, 0.55f, 0.68f), 0.86f, 0.88f, 0.64f, Color.white, 0.0006f, 0.1f, 2f,
+                        new Color(0.88f, 0.91f, 0.95f), new Color(0.44f, 0.50f, 0.62f), 0.84f, 0.88f, 0.34f, Color.white, 0.00032f, 0.1f, 2f,
                         default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
                 }
                 else if (n.Contains("Mat_Leather"))
                 {
-                    slots[i] = MakeHeroMat("Vesper_Mat_Leather", 2, Texture2D.whiteTexture, fabricNrm,
-                        new Color(0.08f, 0.085f, 0.105f), new Color(0.26f, 0.30f, 0.40f), 0.62f, 0.12f, 0.60f, rimSun, 0.0008f, 0.1f, 2f,
+                    slots[i] = MakeHeroMat("Vesper_Mat_Leather", 2, Texture2D.whiteTexture, leatherNrm,
+                        new Color(0.12f, 0.12f, 0.135f), new Color(0.22f, 0.26f, 0.36f), 0.64f, 0.14f, 0.36f, rimSun, 0.00038f, 0.1f, 2f,
                         default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
+                    slots[i].mainTextureScale = new Vector2(8f, 8f);
+                    slots[i].SetFloat("_BumpScale", leatherNrm != null ? 0.65f : 0f);
                 }
                 else if (n.Contains("Mat_CrimsonAccent"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Mat_Crimson", 2, fabricTex, fabricNrm,
-                        new Color(0.94f, 0.30f, 0.16f), new Color(0.46f, 0.16f, 0.14f), 0.48f, 0.10f, 0.56f, rimSun, 0.0008f, 0.1f, 2f,
+                        new Color(0.86f, 0.30f, 0.17f), new Color(0.46f, 0.15f, 0.12f), 0.40f, 0.08f, 0.28f, rimSun, 0.00038f, 0.1f, 2f,
                         default, 0f, useRamp: true, useLightMap: true, useVertexAO: true);
                 }
                 else if (n.Contains("Mat_SoleWhite"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Mat_SoleWhite", 2, Texture2D.whiteTexture, null,
-                        new Color(0.93f, 0.92f, 0.89f), new Color(0.56f, 0.60f, 0.70f), 0.34f, 0.02f, 0.45f, rimSun, 0.0007f, 0.1f, 2f,
+                        new Color(0.91f, 0.90f, 0.87f), new Color(0.56f, 0.60f, 0.70f), 0.28f, 0.02f, 0.26f, rimSun, 0.00038f, 0.1f, 2f,
                         default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
                 }
                 else if (n.Contains("Mat_ZZZSneaker"))
                 {
                     slots[i] = MakeHeroMat("Vesper_Mat_Sneaker", 2, sneakerTex, fabricNrm,
-                        Color.white, new Color(0.42f, 0.46f, 0.58f), 0.42f, 0.06f, 0.50f, rimSun, 0.0005f, 0.1f, 2f,
+                        Color.white, new Color(0.42f, 0.46f, 0.58f), 0.38f, 0.06f, 0.30f, rimSun, 0.00040f, 0.1f, 2f,
                         default, 0f, useRamp: true, useLightMap: false, useVertexAO: true);
-                    slots[i].SetFloat("_BumpScale", fabricNrm != null ? 0.12f : 0f);
+                    slots[i].SetFloat("_BumpScale", fabricNrm != null ? 0.16f : 0f);
                     slots[i].mainTextureScale = Vector2.one;
                 }
                 else if (n.Contains("Mat_EmissiveCyan"))
