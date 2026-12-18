@@ -1,6 +1,5 @@
 <p align="center">
-  <img src="./docs/promo/Harbor-Night-Patrol-EN-Square.png" width="35%" alt="Harbor Night Patrol 方形宣传图，Vesper 与港口吊机">
-  <img src="./docs/promo/Harbor-Night-Patrol-EN-Wide.png" width="62.2%" alt="Harbor Night Patrol 横版宣传图，Vesper 在 04 号码头眺望海面">
+  <img src="./docs/promo/Harbor-Night-Patrol-EN-Wide.png" width="100%" alt="Harbor Night Patrol 横版宣传图，Vesper 在 04 号码头眺望海面">
 </p>
 
 # Harbor Night Patrol
