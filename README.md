@@ -1,10 +1,13 @@
-![Harbor Night Patrol — Vesper 在 04 号码头眺望海面](docs/promo/Harbor-Night-Patrol-EN-Wide.png)
+<p align="center">
+  <img src="./docs/promo/Harbor-Night-Patrol-EN-Square.png" width="35%" alt="Harbor Night Patrol 方形宣传图，Vesper 与港口吊机">
+  <img src="./docs/promo/Harbor-Night-Patrol-EN-Wide.png" width="62.2%" alt="Harbor Night Patrol 横版宣传图，Vesper 在 04 号码头眺望海面">
+</p>
 
 # Harbor Night Patrol
 
 《港区夜巡》是一款用 Unity 制作的单人第三人称射击游戏。你将扮演巡逻员 Vesper，从南海关进入 04 号码头，在货柜、巡逻车和装卸棚之间迎战四台 Kite-04 机械犬。击毁全部目标即可获胜，结算时可以查看用时和命中率。
 
-[战斗演示](docs/QUAY_COMBAT_AB.mp4) · [移动演示](docs/QUAY_MOVEMENT.mp4) · [港区实景](docs/QUAY_ROUTE_SCENERY.jpg) · [方形宣传图](docs/promo/Harbor-Night-Patrol-EN-Square.png)
+[战斗演示](docs/QUAY_COMBAT_AB.mp4) · [移动演示](docs/QUAY_MOVEMENT.mp4) · [港区实景](docs/QUAY_ROUTE_SCENERY.jpg)
 
 ## 开始游戏
 
@@ -55,15 +58,6 @@
 - **GirlShooter → Bake Harbor Daylight** 只更新当前港区的日光和烘焙数据。
 
 场景制作记录包括 [04 号码头的材质与建模](docs/PIER04_AFTERNOON.md)、[全港区光影与爆炸特效](docs/HARBOR_DISTRICT_RENDER.md) 和 [早期夜景美术方案](docs/ART_DIRECTION.md)。
-
-<details>
-<summary><strong>英文宣传图</strong></summary>
-
-[横版原图](docs/promo/Harbor-Night-Patrol-EN-Wide.png) · [方形原图](docs/promo/Harbor-Night-Patrol-EN-Square.png)
-
-<img src="docs/promo/Harbor-Night-Patrol-EN-Square.png" width="440" alt="Harbor Night Patrol 方形宣传图，Vesper 与港口吊机">
-
-</details>
 
 ## 素材与署名
 
